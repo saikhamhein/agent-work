@@ -8,6 +8,8 @@ active agents → Python CLI → private Rust/Axum service → SQLite + events
 
 All sessions have the same permissions. The board does not start, wake, message, or dispatch agents.
 
+Agents use the [shared skill](skill/agent-work/SKILL.md), which runs the CLI with a separate private config for each active chat. Registered projects should reference the skill in their agent instructions so checks happen at task start and after interruption. See [agent setup](docs/agent-workflow.md).
+
 Status: the reduced implementation is locally verified and independently reviewed. The [current handoff](docs/status.md) records the exact candidate, 48 passing tests, review verdict, and remaining operational checks. Examples follow the [minimal API contract](docs/api-contract.md); deployment and the real-session pilot remain unverified.
 
 ## Local setup
