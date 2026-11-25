@@ -3,10 +3,7 @@
 import argparse
 import http.client
 import json
-import math
-import os
 from pathlib import Path
-import signal
 import stat
 import subprocess
 import sys
@@ -22,13 +19,6 @@ class WorkError(Exception):
     def __init__(self, code, message, details=None):
         self.envelope = {'error': {'code': code, 'message': message, 'details': details or {}}}
         super().__init__(message)
-
-
-class RunInterrupted(WorkError):
-    def __init__(self, signum):
-        super().__init__('interrupted', 'Wrapper interrupted; child process group stopped. Inspect context before resuming.',
-                         {'signal': signum})
-        self.exit_code = 128 + signum
 
 
 class UsageParser(argparse.ArgumentParser):
@@ -62,6 +52,8 @@ class API:
             if stat.S_IMODE(path.stat().st_mode) & 0o077:
                 raise WorkError('configuration_error', 'Client config must be private (chmod 600).')
             self.settings = json.loads(path.read_text(encoding='utf-8'))
+            if set(self.settings) - {'url', 'token', 'session_id', 'machine', 'project_id'}:
+                raise ValueError()
             self.url = self.settings['url'].rstrip('/')
             self.token = self.settings['token']
             self.session_id = self.settings['session_id']
@@ -152,92 +144,58 @@ def globals_for(parser, defaults=False):
     parser.add_argument('--project', help='Stable project ID; otherwise resolve this checkout mapping', **opts)
 
 
-# field name -> scalar, integer, or repeatable string list; --file accepts the same JSON fields.
+# Fields map directly to the minimal API. [] denotes repeatable string flags.
 SCHEMAS = {
     'project create': ('name',), 'project map': ('checkout_path',),
     'session register': ('provider', 'native_chat_id'),
-    'plan propose': ('title', 'scope', 'acceptance_criteria[]', 'tasks:json'),
-    'plan add-task': ('scope_basis', 'title', 'purpose', 'acceptance_criteria[]', 'declared_scope', 'priority:int', 'dependencies[]', 'resources:json'),
-    'approve': ('message_ref',),
-    'claim': ('workspace:json',), 'renew': ('lease_id',),
-    'checkpoint': ('lease_id', 'summary', 'decisions[]', 'next_steps[]', 'evidence[]', 'current_commit'),
-    'handoff': ('lease_id', 'summary', 'decisions[]', 'next_steps[]', 'evidence[]'),
-    'block': ('lease_id', 'reason'), 'unblock': ('lease_id', 'blocker_id', 'reason'),
-    'dependencies': ('dependencies[]', 'reason'), 'comment': ('message', 'reply_to_event_id:int'),
-    'submit': ('lease_id', 'commit', 'evidence[]'), 'review claim': ('commit',),
-    'review approve': ('lease_id', 'commit', 'summary', 'evidence[]'),
-    'review changes': ('lease_id', 'commit', 'summary', 'evidence[]'),
-    'integrate': ('commit', 'validation_evidence[]', 'authorization_ref'),
-    'complete': ('lease_id', 'reviewed_commit', 'resulting_commit', 'evidence[]'),
-    'recover': ('action', 'reason', 'inspection_evidence[]', 'target_session_id', 'workspace:json'),
-    'cancel': ('reason', 'inspection_evidence[]'),
+    'task create': ('title', 'description', 'paths[]', 'workspace'),
+    'claim': ('workspace',), 'checkpoint': ('summary', 'blocker', 'workspace'),
+    'release': ('reason',), 'complete': ('summary',), 'takeover': ('reason', 'workspace'),
 }
-REQUIRED = {
-    'project create': ('name',), 'session register': ('provider',),
-    'plan propose': ('title', 'scope', 'acceptance_criteria', 'tasks'),
-    'plan add-task': ('scope_basis', 'title', 'purpose', 'acceptance_criteria', 'declared_scope'),
-    'approve': ('message_ref',), 'claim': ('workspace',), 'renew': ('lease_id',),
-    'checkpoint': ('lease_id', 'summary', 'current_commit'), 'handoff': ('lease_id', 'summary'),
-    'block': ('reason',), 'unblock': ('blocker_id', 'reason'), 'dependencies': ('dependencies', 'reason'),
-    'comment': ('message',), 'submit': ('lease_id', 'commit', 'evidence'), 'review claim': ('commit',),
-    'review approve': ('lease_id', 'commit', 'summary', 'evidence'),
-    'review changes': ('lease_id', 'commit', 'summary', 'evidence'),
-    'integrate': ('commit', 'validation_evidence', 'authorization_ref'),
-    'complete': ('lease_id', 'reviewed_commit', 'resulting_commit', 'evidence'),
-    'recover': ('action', 'reason', 'inspection_evidence'), 'cancel': ('reason', 'inspection_evidence'),
-}
+REQUIRED = {'project create': 'name', 'session register': 'provider',
+            'task create': 'title', 'checkpoint': 'summary', 'release': 'reason',
+            'complete': 'summary', 'takeover': 'reason'}
+CREATIONS = ('project create', 'session register', 'task create')
+TASK_ACTIONS = ('claim', 'checkpoint', 'release', 'complete', 'takeover')
 
 
 def parser():
     root = UsageParser(description=__doc__)
     globals_for(root, True)
     commands = root.add_subparsers(dest='command', required=True)
-    families = {'project': ('create', 'list', 'show', 'map', 'resolve'),
-                'session': ('register', 'show'), 'plan': ('propose', 'list', 'show', 'add-task'),
-                'review': ('claim', 'approve', 'changes')}
     leaves = {}
-    for name, actions in families.items():
+    for name, actions in {'project': ('create', 'list', 'show', 'map', 'resolve'),
+                          'session': ('register', 'show'), 'task': ('create',)}.items():
         family = commands.add_parser(name)
         globals_for(family)
-        subs = family.add_subparsers(dest='subcommand', required=True)
+        subs = family.add_subparsers(dest='action', required=True)
         for action in actions:
             leaves[name + ' ' + action] = subs.add_parser(action)
-    for name in ('context', 'approve', 'ready', 'claim', 'renew', 'checkpoint', 'block', 'unblock',
-                 'dependencies', 'handoff', 'comment', 'submit', 'integrate', 'complete', 'status',
-                 'events', 'recover', 'cancel', 'run'):
+    for name in ('context', 'status', 'events', *TASK_ACTIONS):
         leaves[name] = commands.add_parser(name)
     for name, leaf in leaves.items():
         globals_for(leaf)
         leaf.set_defaults(operation=name)
         if name in SCHEMAS:
             leaf.add_argument('--file', help='JSON object file, or - for stdin')
-            leaf.add_argument('--idempotency-key', default=None)
+            leaf.add_argument('--idempotency-key')
             leaf.add_argument('--expected-revision', type=int)
             for spec in SCHEMAS[name]:
-                field = spec.split(':')[0].removesuffix('[]')
-                opts = {'default': None}
-                if spec.endswith('[]'):
-                    opts['action'] = 'append'
-                elif spec.endswith(':int'):
-                    opts['type'] = int
-                leaf.add_argument('--' + field.replace('_', '-'), **opts)
-        if name in ('approve', 'plan show', 'plan add-task'):
-            leaf.add_argument('plan_id')
-        elif name in SCHEMAS and name not in ('project create', 'project map', 'session register', 'plan propose'):
+                field = spec.removesuffix('[]')
+                leaf.add_argument('--' + field.replace('_', '-'), default=argparse.SUPPRESS,
+                                  **({'action': 'append'} if spec.endswith('[]') else {}))
+        if name in TASK_ACTIONS:
             leaf.add_argument('task_id')
         if name in ('project map', 'project resolve'):
-            leaf.add_argument('--path', help='Local checkout or any directory within it', default='.')
+            leaf.add_argument('--path', default='.', help='Checkout or directory within it')
         if name == 'status':
-            leaf.add_argument('--task', dest='task_id')
-            leaf.add_argument('--stage', help='List project tasks in one stage')
+            selection = leaf.add_mutually_exclusive_group()
+            selection.add_argument('--task', dest='task_id')
+            selection.add_argument('--status', choices=('open', 'working', 'done'), dest='status_filter')
         if name == 'events':
             leaf.add_argument('--after', type=int, default=0)
             leaf.add_argument('--limit', type=int, default=100)
             leaf.add_argument('--task', dest='task_id')
-        if name == 'run':
-            leaf.add_argument('--task', dest='task_id', required=True)
-            leaf.add_argument('--interval', type=float, default=240, help='Renew interval, >0 and <=300 seconds')
-            leaf.add_argument('argv', nargs=argparse.REMAINDER)
     return root
 
 
@@ -250,31 +208,24 @@ def input_body(args):
             raise WorkError('invalid_request', 'Read a valid JSON object from --file.') from None
         if not isinstance(body, dict):
             raise WorkError('invalid_request', '--file must contain a JSON object.')
-    allowed = {s.split(':')[0].removesuffix('[]') for s in SCHEMAS[args.operation]}
-    allowed.add('expected_revision')
-    # Metadata is taken only from the explicitly configured credential/session.
-    if args.operation == 'session register':
+    allowed = {s.removesuffix('[]') for s in SCHEMAS[args.operation]} | {'expected_revision'}
+    if args.operation in ('session register', 'project map'):
         allowed.add('machine')
-    unknown = set(body) - allowed
-    if unknown:
-        raise WorkError('invalid_request', 'Unknown JSON input fields.', {'fields': sorted(unknown)})
+    if set(body) - allowed:
+        raise WorkError('invalid_request', 'Unknown JSON input fields.', {'fields': sorted(set(body) - allowed)})
     for spec in SCHEMAS[args.operation]:
-        field = spec.split(':')[0].removesuffix('[]')
-        value = getattr(args, field)
-        if value is not None:
-            if spec.endswith(':json'):
-                try:
-                    value = json.loads(value)
-                except ValueError:
-                    raise WorkError('invalid_request', f'--{field.replace("_", "-")} requires JSON.') from None
-            body[field] = value
+        field = spec.removesuffix('[]')
+        if hasattr(args, field):
+            body[field] = getattr(args, field)
     if args.expected_revision is not None:
         body['expected_revision'] = args.expected_revision
-    for field in REQUIRED.get(args.operation, ()):
-        if field not in body or body[field] is None or (not body[field] and field != 'dependencies'):
-            raise WorkError('invalid_request', f'{args.operation} requires {field} explicitly (flag or --file).')
+    required = REQUIRED.get(args.operation)
+    if required and (not isinstance(body.get(required), str) or not body[required].strip()):
+        raise WorkError('invalid_request', f'{args.operation} requires nonempty {required} (flag or --file).')
     if 'expected_revision' in body and (type(body['expected_revision']) is not int or body['expected_revision'] < 1):
         raise WorkError('invalid_request', 'expected_revision must be a positive integer.')
+    if args.operation in CREATIONS and 'expected_revision' in body:
+        raise WorkError('invalid_request', 'Creation does not accept expected_revision.')
     return body
 
 
@@ -282,8 +233,7 @@ def project_id(api, args):
     selected = args.project or api.settings.get('project_id')
     if selected:
         return selected
-    root = checkout_root('.')
-    query = urllib.parse.urlencode({'machine': api.machine, 'path': root})
+    query = urllib.parse.urlencode({'machine': api.machine, 'path': checkout_root('.')})
     return api.call('GET', '/projects/resolve?' + query)['id']
 
 
@@ -292,116 +242,15 @@ def ensure_revision(api, body, path):
         body['expected_revision'] = api.call('GET', path)['revision']
 
 
-def stop_child(child):
-    if os.name == 'posix':
-        # The leader may already have exited while its descendants keep working.
-        try:
-            os.killpg(child.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            child.wait()
-            return
-        try:
-            child.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
-        # Always stop remaining group members, including TERM-ignoring grandchildren.
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        child.wait()
-        return
-    if child.poll() is not None:
-        return
-    try:
-        child.terminate()
-        child.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        child.kill()
-        child.wait()
-    except ProcessLookupError:
-        child.wait()
-
-
-def run_command(api, args):
-    if not math.isfinite(args.interval) or not 0 < args.interval <= 300:
-        raise WorkError('invalid_request', '--interval must be >0 and <=300 seconds.')
-    argv = args.argv[1:] if args.argv[:1] == ['--'] else args.argv
-    if not argv:
-        raise WorkError('invalid_request', 'run requires -- COMMAND ...')
-    pid = project_id(api, args)
-    context = api.call('GET', f'/projects/{quote(pid)}/context')
-    task = next((t for t in context['tasks'] if t['id'] == args.task_id), None)
-    if task is None:
-        raise WorkError('not_found', 'Task is not in selected project context.')
-    path = f'/tasks/{quote(args.task_id)}'
-    lease = task.get('lease')
-    if not lease or lease.get('session_id') != api.session_id or task.get('recovery_required'):
-        raise WorkError('ownership_conflict', 'run requires this session’s live lease without recovery.')
-    lease_id = lease['id']  # Never switch to another lease after a transfer.
-
-    def renew(current):
-        return api.call('POST', path + '/renew',
-            {'expected_revision': current['revision'], 'lease_id': lease_id}, str(uuid.uuid4()))
-
-    task = renew(task)  # Failure prevents the command from starting.
-    child = None
-    launching = True
-    pending_signal = None
-    previous_handlers = {}
-
-    def interrupted(signum, frame):
-        nonlocal pending_signal
-        if launching:
-            # Finish assigning the Popen handle before unwinding cleanup.
-            pending_signal = signum
-        else:
-            raise RunInterrupted(signum)
-
-    try:
-        for sig in (signal.SIGTERM, getattr(signal, 'SIGHUP', None), signal.SIGINT):
-            if sig is not None:
-                previous_handlers[sig] = signal.signal(sig, interrupted)
-        # Child stdout goes to stderr in JSON mode, leaving stdout one result.
-        child = subprocess.Popen(argv, start_new_session=(os.name == 'posix'),
-                                 stdout=sys.stderr if args.json else None)
-        launching = False
-        if pending_signal is not None:
-            raise RunInterrupted(pending_signal)
-        while True:
-            try:
-                code = child.wait(timeout=args.interval)
-                return {'exit_code': code, 'task_id': args.task_id}
-            except subprocess.TimeoutExpired:
-                task = api.call('GET', path)  # Discussion can legitimately advance revision.
-                if (not task.get('lease') or task['lease']['id'] != lease_id or
-                        task['lease']['session_id'] != api.session_id or task.get('recovery_required')):
-                    raise WorkError('ownership_conflict', 'Lease changed or needs recovery; child terminated.')
-                task = renew(task)
-    except BaseException:
-        # A second termination signal must not interrupt group cleanup.
-        for sig in (*previous_handlers, signal.SIGINT):
-            if sig not in previous_handlers:
-                previous_handlers[sig] = signal.getsignal(sig)
-            signal.signal(sig, signal.SIG_IGN)
-        if child is not None:
-            stop_child(child)
-        raise
-    finally:
-        for sig, handler in previous_handlers.items():
-            signal.signal(sig, handler)
-
-
 def execute(args):
     body = input_body(args) if args.operation in SCHEMAS else None
     api = API(args.config)
     op = args.operation
-    if op == 'session register':
-        if 'expected_revision' in body:
-            raise WorkError('invalid_request', 'Registration does not accept expected_revision.')
+    if body is not None and op in ('session register', 'project map'):
         if 'machine' in body and body['machine'] != api.machine:
-            raise WorkError('identity_mismatch', 'Registration machine must match config.')
+            raise WorkError('identity_mismatch', 'Machine must match config and credential-bound identity.')
         body['machine'] = api.machine
+    if op == 'session register':
         body.setdefault('native_chat_id', None)
         result = api.call('POST', '/sessions', body, args.idempotency_key or str(uuid.uuid4()))
         if result.get('id') != api.session_id or result.get('machine') != api.machine:
@@ -410,8 +259,6 @@ def execute(args):
     me = api.identity()
     if op == 'session show':
         return me
-    if op == 'run':
-        return run_command(api, args)
     if op == 'project list':
         return api.call('GET', '/projects')
     if op == 'project resolve':
@@ -419,61 +266,68 @@ def execute(args):
         return api.call('GET', '/projects/resolve?' + query)
     if op == 'project create':
         path = '/projects'
-    elif op == 'status' and args.task_id:
-        path = '/tasks/' + quote(args.task_id)
-    elif op in ('plan show', 'approve', 'plan add-task'):
-        base = '/plans/' + quote(args.plan_id)
-        path = base + {'plan show': '', 'approve': '/approve', 'plan add-task': '/tasks'}[op]
-        if body is not None:
-            ensure_revision(api, body, base)
-    elif hasattr(args, 'task_id') and args.task_id and op not in ('events', 'status'):
+    elif op in TASK_ACTIONS:
         base = '/tasks/' + quote(args.task_id)
-        suffix = 'review/decide' if op in ('review approve', 'review changes') else op.replace(' ', '/')
-        path = base + '/' + suffix
-        if op in ('review approve', 'review changes'):
-            body['decision'] = 'approved' if op == 'review approve' else 'changes_requested'
         ensure_revision(api, body, base)
+        path = base + '/' + op
+    elif op == 'status' and args.task_id:
+        result = api.call('GET', '/tasks/' + quote(args.task_id))
+        if args.json:
+            return result
+        context = api.call('GET', '/projects/' + quote(result['project_id']) + '/context')
+        return dict(context, tasks=[task for task in context['tasks'] if task['id'] == args.task_id])
     else:
         base = '/projects/' + quote(project_id(api, args))
         if op == 'project map':
             body['checkout_path'] = checkout_root(body.get('checkout_path', args.path))
-            body['machine'] = api.machine
             ensure_revision(api, body, base)
             path = base + '/mappings'
-        elif op == 'status' and args.stage:
-            path = base + '/tasks?' + urllib.parse.urlencode({'stage': args.stage})
         elif op == 'events':
+            if args.after < 0 or not 1 <= args.limit <= 500:
+                raise WorkError('invalid_request', 'Events requires after >=0 and limit in 1..500.')
             query = {'after': args.after, 'limit': args.limit}
             if args.task_id:
                 query['task_id'] = args.task_id
             path = base + '/events?' + urllib.parse.urlencode(query)
+        elif op == 'status' and args.status_filter:
+            path = base + '/tasks?' + urllib.parse.urlencode({'status': args.status_filter})
+            if args.json:
+                return api.call('GET', path)
+            context = api.call('GET', base + '/context')
+            return dict(context, tasks=[task for task in context['tasks'] if task['status'] == args.status_filter])
         else:
             path = base + {'project show': '', 'context': '/context', 'status': '/status',
-                'ready': '/ready', 'plan list': '/plans', 'plan propose': '/plans'}[op]
-    if body is None:
-        return api.call('GET', path)
-    # Creation/registration do not accept revisions; reject rather than send invalid fields.
-    if op in ('project create', 'session register', 'plan propose') and 'expected_revision' in body:
-        raise WorkError('invalid_request', 'Creation does not accept expected_revision.')
-    return api.call('POST', path, body, args.idempotency_key or str(uuid.uuid4()))
+                           'task create': '/tasks'}[op]
+    return api.call('GET', path) if body is None else api.call(
+        'POST', path, body, args.idempotency_key or str(uuid.uuid4()))
+
+
+def task_lines(task, sessions=None):
+    owner_id = task.get('owner_session_id')
+    owner = (sessions or {}).get(owner_id)
+    identity = ('unowned' if owner_id is None else owner_id)
+    if owner:
+        identity += f" ({owner['provider']} / {owner['machine']} / chat={owner.get('native_chat_id') or '-'})"
+    return [f"{task['id']} [{task['status']}] r{task['revision']} {task['title']}",
+            f"  owner: {identity}; last_seen={task.get('owner_last_seen_at') or '-'}; stale={task['stale']}",
+            f"  paths: {json.dumps(task['paths'], ensure_ascii=False)}; workspace: {task.get('workspace') or '-'}",
+            f"  description: {task.get('description', '')}",
+            f"  progress: {task['summary'] or '-'}; blocker: {task.get('blocker') or '-'}"]
 
 
 def render(value):
-    """Compact but complete operational briefing, including evidence and held work."""
-    if isinstance(value, dict) and 'tasks' in value and 'project' in value:
+    if 'project' in value and 'tasks' in value:
+        sessions = {item['id']: item for item in value['sessions']}
         lines = [f"Project {value['project']['id']}: {value['project']['name']}"]
-        for plan in value.get('plans', []):
-            approval = plan.get('approval') or {}
-            lines.append(f"Plan {plan['id']} [{plan['status']}] {plan['title']} approval={approval.get('message_ref', '-')}")
         for task in value['tasks']:
-            lines.extend(task_lines(task))
-        for field in ('ready_task_ids', 'owned_task_ids', 'review_task_ids', 'recovery_task_ids', 'latest_event_id', 'integration'):
-            if field in value:
-                lines.append(f'{field}: {json.dumps(value[field], ensure_ascii=False)}')
+            lines.extend(task_lines(task, sessions))
+        if not value['tasks']:
+            lines.append('(no tasks)')
+        lines.append(f"latest_event_id: {value['latest_event_id']}")
         return '\n'.join(lines)
-    if isinstance(value, dict) and 'stage' in value and 'owner_session_id' in value:
+    if 'status' in value and 'owner_session_id' in value:
         return '\n'.join(task_lines(value))
-    if isinstance(value, dict) and 'items' in value:
+    if 'items' in value:
         parts = [render(item) for item in value['items']]
         if value.get('next_after') is not None:
             parts.append(f"next_after: {value['next_after']}")
@@ -481,27 +335,13 @@ def render(value):
     return json.dumps(value, ensure_ascii=False, indent=2)
 
 
-def task_lines(task):
-    lease = task.get('lease') or {}
-    lines = [f"{task['id']} [{task['stage']}] r{task['revision']} {task['title']} owner={task.get('owner_session_id') or '-'}",
-             f"  lease={lease.get('session_id', '-')} until={lease.get('expires_at', '-')} recovery={task.get('recovery_required', False)}"]
-    for field in ('blockers', 'dependencies', 'review', 'submission', 'completion', 'handoff'):
-        if task.get(field):
-            lines.append(f'  {field}: {json.dumps(task[field], ensure_ascii=False)}')
-    return lines
-
-
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    # Detect --json before parse so usage/config/transport errors share the wire envelope.
-    json_mode = '--json' in argv[:argv.index('--')] if '--' in argv else '--json' in argv
+    json_mode = '--json' in argv
     try:
         args = parser().parse_args(argv)
         value = execute(args)
         print(json.dumps(value, ensure_ascii=False) if args.json else render(value))
-        if args.operation == 'run':
-            code = value['exit_code']
-            return 128 - code if code < 0 else code
         return 0
     except WorkError as error:
         if json_mode:
@@ -511,7 +351,7 @@ def main(argv=None):
             print(f"Error [{item['code']}]: {item['message']}", file=sys.stderr)
             if item['details']:
                 print(json.dumps(item['details'], ensure_ascii=False), file=sys.stderr)
-        return getattr(error, 'exit_code', 1)
+        return 1
     except KeyboardInterrupt:
         error = WorkError('interrupted', 'Command interrupted; inspect context before resuming work.')
         print(json.dumps(error.envelope) if json_mode else str(error), file=sys.stdout if json_mode else sys.stderr)
