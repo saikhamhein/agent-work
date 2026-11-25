@@ -22,7 +22,7 @@ def main():
         parser.error('--database must be absolute')
     from urllib.parse import urlsplit
     url = urlsplit(args.url)
-    if url.scheme not in ('http', 'https') or not url.hostname or url.username or url.password or url.query or url.fragment:
+    if url.scheme not in ('http', 'https') or not url.hostname or url.username or url.password or url.query or url.fragment or url.path not in ('', '/'):
         parser.error('--url must be an HTTP(S) service URL without credentials/query/fragment')
     if url.scheme == 'http' and url.hostname not in ('127.0.0.1', 'localhost', '::1'):
         parser.error('remote service URLs require HTTPS')
@@ -31,18 +31,14 @@ def main():
         parser.error('sessions file must contain a nonempty JSON list')
     names = set()
     for item in sessions:
-        if not isinstance(item, dict) or set(item) != {'name', 'provider', 'machine', 'coordinator'}:
-            parser.error('each session requires exactly name, provider, machine, coordinator')
+        if not isinstance(item, dict) or set(item) != {'name', 'provider', 'machine'}:
+            parser.error('each session requires exactly name, provider, machine')
         name = item['name']
         if not isinstance(name, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}', name) or name in names or name == 'sessions':
             parser.error('session names must be unique safe filenames (1-64 characters)')
         names.add(name)
-        if any(not isinstance(item[k], str) or not item[k].strip() for k in ('provider', 'machine')):
+        if any(not isinstance(item[k], str) or not item[k].strip() or '\0' in item[k] for k in ('provider', 'machine')):
             parser.error('provider and machine must be nonempty strings')
-        if type(item['coordinator']) is not bool:
-            parser.error('coordinator must be a JSON boolean')
-    if not any(item['coordinator'] for item in sessions):
-        parser.error('at least one coordinator credential is required')
     os.umask(0o077)
     output = args.output_directory.resolve()
     output.mkdir(mode=0o700, exist_ok=False)
@@ -56,7 +52,7 @@ def main():
         with (output / (item['name'] + '.json')).open('x') as handle:
             json.dump(client, handle, indent=2)
             handle.write('\n')
-        config += ['[[tokens]]', 'name = ' + json.dumps(item['name']), 'sha256 = ' + json.dumps(digest), 'session_id = ' + json.dumps(session_id), 'coordinator = ' + str(item['coordinator']).lower(), '']
+        config += ['[[tokens]]', 'name = ' + json.dumps(item['name']), 'sha256 = ' + json.dumps(digest), 'session_id = ' + json.dumps(session_id), '']
         manifest.append({**item, 'session_id': session_id, 'client_file': item['name'] + '.json'})
     with (output / 'server.toml').open('x') as handle:
         handle.write('\n'.join(config))

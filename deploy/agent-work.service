@@ -1,5 +1,5 @@
 [Unit]
-Description=Agent Work coordination service
+Description=Agent Work shared ownership board
 After=network.target
 
 [Service]

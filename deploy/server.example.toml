@@ -1,15 +1,13 @@
-# Unusable placeholders. Generate new agent-work credentials; never copy agent-memory tokens.
+# Unusable placeholders. Generate separate agent-work credentials for each session.
 listen = "127.0.0.1:8790"
 database = "/var/lib/agent-work/work.sqlite"
 
 [[tokens]]
-name = "coordinator-session"
+name = "codex-session"
 sha256 = "REPLACE_WITH_NEW_64_CHARACTER_LOWERCASE_SHA256"
-session_id = "REPLACE_WITH_UNIQUE_COORDINATOR_SESSION_UUID"
-coordinator = true
+session_id = "REPLACE_WITH_UNIQUE_SESSION_UUID"
 
 [[tokens]]
-name = "worker-session"
+name = "claude-session"
 sha256 = "REPLACE_WITH_DIFFERENT_NEW_64_CHARACTER_LOWERCASE_SHA256"
-session_id = "REPLACE_WITH_UNIQUE_WORKER_SESSION_UUID"
-coordinator = false
+session_id = "REPLACE_WITH_DIFFERENT_UNIQUE_SESSION_UUID"

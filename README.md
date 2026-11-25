@@ -1,43 +1,24 @@
 # Agent Work
 
-Agent Work gives active Codex, Claude, and DeepSeek sessions one approved work queue. A Rust/Axum service owns SQLite; a Python standard-library CLI reads and updates it.
-
-Its primary use is to let agents see that someone is already working on a task. Each agent checks the shared board before starting work, records its claim and progress, and reads other agents' updates when it next checks. Tickets do not wake chats or deliver unsolicited messages; visibility depends on agents reading the board.
+A shared ownership board for independently active Codex, Claude, and DeepSeek sessions. An agent records what it is working on; other agents see the owner, paths, progress, blockers, and freshness on their next read.
 
 ```text
-active agent sessions → CLI → private HTTP service → SQLite + event history
-                              one authority
+active agents → Python CLI → private Rust/Axum service → SQLite + events
 ```
 
-| Question | CLI answer |
-| --- | --- |
-| What is approved and executable? | `plan list`, `ready` |
-| Who owns work; what is blocked? | `context`, `status` |
-| What needs review or recovery? | `context`, `status --stage review` |
-| What supports completion? | `status --task ID`, `events --task ID` |
+All sessions have the same permissions. The board does not start, wake, message, or dispatch agents.
 
-Status: the local implementation is built and independently reviewed at `56e4e8e`, with no remaining actionable findings. Latest per-suite results total 77 passing tests at the recorded revisions. [Verification](docs/verification.md) records exact revisions, evidence, and remaining gates; [coordinator state](docs/coordinator-state.md) records ownership. Production deployment, restore drill, and the active three-provider pilot remain pending.
+Status: the implementation is being reduced to this scope. Examples below target the [minimal API contract](docs/api-contract.md); integrated verification is pending. [Current handoff](docs/status.md) records evidence and remaining work. Earlier product test totals are not current evidence.
 
-## Build and local setup
+## Local setup
 
-Requirements: Rust 1.85+ with Cargo, a C compiler for bundled SQLite, and Python 3.9+ for the client. Provisioning helper requires Python 3.9+; the validation procedure uses Python 3.11+ `tomllib`.
+Requires Rust 1.85+, Cargo, a C compiler for bundled SQLite, and Python 3.9+ for the standard-library client/helper. Use a fresh database; minimal schema version 2 rejects older databases without migration.
 
 ```sh
 cargo build --release --locked
-cargo fmt --check
-cargo test --locked
-python3 -m unittest discover -s client/tests -v
-AGENT_WORK_SERVER="$PWD/target/release/agent-work-server" PYTHONWARNINGS=error::ResourceWarning \
-  python3 -m unittest discover -s tests -p 'test_*.py' -v
-python3 client/agent_work.py --help
-```
-
-Create a temporary directory and edit a copy of [session specifications](deploy/sessions.example.json). Each entry represents a distinct active chat, even when provider/machine match. Use the actual machine labels.
-
-```sh
 aw_demo_dir=$(mktemp -d)
 cp deploy/sessions.example.json "$aw_demo_dir/sessions.json"
-# Edit machine values in "$aw_demo_dir/sessions.json" before provisioning.
+# Edit machine labels in the copied specifications before provisioning.
 python3 scripts/provision-local.py --output-directory "$aw_demo_dir/config" \
   --database "$aw_demo_dir/work.sqlite" --sessions-file "$aw_demo_dir/sessions.json"
 target/release/agent-work-server init --database "$aw_demo_dir/work.sqlite"
@@ -45,55 +26,51 @@ target/release/agent-work-server check --config "$aw_demo_dir/config/server.toml
 target/release/agent-work-server serve --config "$aw_demo_dir/config/server.toml"
 ```
 
-The last command stays in the foreground. Use another terminal with the same `aw_demo_dir` path for the CLI. Stop with Ctrl-C. These files contain fresh local demo credentials; keep them outside the repository.
+The foreground server stops on Ctrl-C. In another terminal, use the same temporary directory path. Each active chat receives its own client JSON; the server holds hashes only. The helper refuses existing output, prints no credentials, and creates mode-0700 directory/mode-0600 files. Keep generated credentials outside the repository and separate from agent-memory.
 
-The helper refuses an existing output directory, creates mode-0700 directories and mode-0600 files, and prints no secrets. The server receives hashes; each session receives only its own client JSON. Agent-memory credentials/configuration remain separate.
+## Use the board
 
-## Register and approve work
-
-The following CLI syntax was checked against the integrated client's help/source and temporary service smoke. Automated real-server workflows are a local simulation; the actual active-provider pilot remains pending.
+Register once with the matching provider and optional actual chat ID; create a project or use an existing project ID. Every separate checkout/worktree root maps explicitly to that stable ID.
 
 ```sh
-python3 client/agent_work.py --config "$aw_demo_dir/config/codex-coordinator.json" \
-  session register --provider codex --native-chat-id 'ACTUAL_CHAT_ID'
-python3 client/agent_work.py --config "$aw_demo_dir/config/codex-coordinator.json" \
-  project create --name pilot
-```
-
-Save the returned project ID. Each session registers with its own credential and provider, then maps each isolated checkout/worktree root explicitly to that ID:
-
-```sh
-python3 client/agent_work.py --config CLIENT.json --project PROJECT_ID project map --path /absolute/worktree
+python3 client/agent_work.py --config CLIENT.json session register --provider codex --native-chat-id CHAT_ID
+python3 client/agent_work.py --config CLIENT.json project create --name example
+python3 client/agent_work.py --config CLIENT.json --project PROJECT_ID project map --path /absolute/checkout
 python3 client/agent_work.py --config CLIENT.json --project PROJECT_ID context
-python3 client/agent_work.py --config CLIENT.json --project PROJECT_ID plan propose --file plan.json
-python3 client/agent_work.py --config COORDINATOR.json --project PROJECT_ID \
-  approve PLAN_ID --message-ref 'ACTUAL_USER_APPROVAL_MESSAGE_REFERENCE'
 ```
 
-`plan.json`, workspace objects, and all evidence bodies are specified in the [API contract](docs/api-contract.md). Long content uses `--file PATH` or `--file -`; `--json` supplies machine-readable results. Full CLI flags and retry rules are in the [client reference](client/README.md).
+Use the selected project for task commands. Long input accepts `--file PATH` or `--file -`; `--json` returns machine-readable output. All commands and exact JSON fields are in the [API contract](docs/api-contract.md).
 
-## Implement, review, integrate
+| Action | Command | Effect |
+| --- | --- | --- |
+| Record work | `task create --file task.json` | Open ticket; title required, description/paths/workspace optional |
+| Own it | `claim TASK_ID` | Atomic claim; overlapping working paths fail |
+| Update progress | `checkpoint TASK_ID --summary 'Progress'` | Owner-only; refresh last-seen, optional blocker text |
+| Hand it back | `release TASK_ID --reason 'Handing off'` | Owner-only; open/unowned, paths released |
+| Finish | `complete TASK_ID --summary 'Finished'` | Owner-only; done, paths released |
+| Inspect | `status`, `status --task TASK_ID`, `events --after CURSOR` | Ownership, progress/blockers, history |
+| Continue stale work | `takeover TASK_ID --expected-revision REV --reason 'Inspected prior work; continuing'` | Another session only; explicit revision and stale-state checks |
 
-| Actor | Sequence |
-| --- | --- |
-| Worker | `context` → `ready` → `claim TASK --file workspace.json` → `checkpoint`/`handoff` → `submit` |
-| Different session | `review claim TASK --commit OID` → `review approve` or `review changes` with exact commit and evidence |
-| Designated coordinator | `integrate` with validation/authorization → external authorized Git merge → `complete` with resulting commit and acceptance evidence |
+`task.json`:
 
-Renew the 30-minute lease before edits and during long commands:
+```json
+{"title":"Parser work","description":"Handle empty input","paths":["src/parser.rs"],"workspace":"/tmp/parser-work"}
+```
+
+Ownership remains until release/completion/takeover. After 1800 seconds without owner activity, `stale` is advisory: holds remain, and the owner can still checkpoint. Takeover never happens automatically. Read current context before work; follow the [shared workflow](docs/agent-workflow.md).
+
+## Operations and checks
+
+[Deployment notes](docs/deployment.md) cover a separate loopback service, private Tailscale access, and SQLite snapshots. No deployment or real active-session pilot has been performed for this scope.
+
+Run only the suites relevant to a change; final integrated commands/results belong in the handoff:
 
 ```sh
-python3 client/agent_work.py --config CLIENT.json --project PROJECT_ID \
-  run --task TASK_ID -- cargo test
-python3 client/agent_work.py --config CLIENT.json --project PROJECT_ID events --after 0 --task TASK_ID
+cargo fmt --check
+cargo test --locked
+python3 -m unittest discover -s client/tests -v
+AGENT_WORK_SERVER="$PWD/target/release/agent-work-server" \
+  python3 -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
-Every agent follows the same [workflow instructions](docs/agent-workflow.md). Expiry keeps conflict holds until coordinator inspection/recovery. Only `done`, recorded after integration evidence, satisfies dependencies.
-
-## Operations and limits
-
-- [Private deployment, backup, restart, rollback](docs/deployment.md); templates in [deploy](deploy/).
-- [Manual pilot checklist](docs/pilot-checklist.md), including active Codex/Claude/DeepSeek sessions.
-- [Architecture](docs/architecture.md), [requirements](docs/requirements.md), and [wire contract](docs/api-contract.md).
-
-The service records approval references and reported evidence; it does not prove those claims or execute Git. Reservations cannot prevent direct filesystem edits. Scope subdivision depends on coordinator judgment. There is no model launcher, idle-chat wakeup, local fallback queue, dashboard, or automated deployment.
+Path reservations are cooperative. The board cannot stop direct filesystem edits or verify reported progress. Git operations and agent startup stay with existing tools. Service outages fail explicitly; no local competing board is created.
