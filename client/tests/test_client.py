@@ -5,10 +5,13 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -48,6 +51,11 @@ class ClientTests(unittest.TestCase):
                 body = json.loads(raw) if raw else None
                 fixture.calls.append((self.command, self.path, body, dict(self.headers)))
                 code, result = fixture.respond(self.command, self.path, body)
+                if code is None:  # Simulate a committed mutation whose response was lost.
+                    self.close_connection = True
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    self.connection.close()
+                    return
                 self.send_response(code)
                 self.send_header('Content-Type', 'application/json')
                 self.end_headers()
@@ -274,6 +282,63 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(envelope['error']['code'], 'service_unavailable')
         self.assertNotIn('secret internal detail', json.dumps(envelope))
 
+    def test_lost_success_response_snapshot_replays_original_revision_once(self):
+        state = {'revision': 7, 'events': 0, 'saved': None, 'request': None}
+
+        def handler(method, path, body):
+            if method == 'GET' and path == '/v1/tasks/task':
+                return 200, dict(TASK, revision=state['revision'])
+            if method == 'POST':
+                key = self.calls[-1][3]['Idempotency-Key']
+                request = (method, path, copy.deepcopy(body), key)
+                if state['saved'] is None:
+                    state['request'] = request
+                    state['revision'] += 1
+                    state['events'] += 1
+                    state['saved'] = dict(TASK, revision=state['revision'])
+                    return None, None  # Commit succeeded; socket closes before any response.
+                if request != state['request']:
+                    return 409, {'error': {'code': 'idempotency_conflict', 'message': 'Request changed', 'details': {}}}
+                return 200, state['saved']
+
+        self.handler = handler
+        code, error, _ = self.invoke('renew', 'task', '--lease-id', 'lease')
+        details = error['error']['details']
+        self.assertEqual((code, error['error']['code']), (1, 'service_unavailable'))
+        self.assertEqual(details['request'], {'method': 'POST', 'path': '/v1/tasks/task/renew',
+            'body': {'lease_id': 'lease', 'expected_revision': 7}})
+        self.assertNotIn('request_redacted', details)
+        self.assertNotIn(self.settings['token'], json.dumps(error))
+        self.assertEqual((state['revision'], state['events']), (8, 1))
+        reads = sum(c[1] == '/v1/tasks/task' for c in self.calls)
+        code, result, _ = self.invoke('renew', 'task', '--file', '-',
+            '--idempotency-key', details['idempotency_key'], stdin=json.dumps(details['request']['body']))
+        self.assertEqual((code, result['revision']), (0, 8))
+        self.assertEqual((state['revision'], state['events']), (8, 1))
+        self.assertEqual(sum(c[1] == '/v1/tasks/task' for c in self.calls), reads)
+        posts = [c for c in self.calls if c[0] == 'POST']
+        self.assertEqual(posts[0][:3], posts[1][:3])
+        self.assertEqual(posts[0][3]['Idempotency-Key'], posts[1][3]['Idempotency-Key'])
+        self.assertEqual(sorted(p.name for p in Path(self.tmp.name).iterdir()), ['config.json'])
+
+    def test_ambiguous_snapshot_redacts_token_and_marks_nonreplayable(self):
+        api = client.API(self.config)
+        with mock.patch.object(api.opener, 'open', side_effect=client.urllib.error.URLError('lost')):
+            with self.assertRaises(client.WorkError) as failure:
+                api.call('POST', '/tasks/task/comment', {'message': self.settings['token'], 'expected_revision': 7}, 'key')
+        details = failure.exception.envelope['error']['details']
+        self.assertTrue(details['request_redacted'])
+        self.assertEqual(details['request']['body']['message'], '[redacted]')
+        self.assertNotIn(self.settings['token'], json.dumps(details))
+
+    def test_invalid_success_json_also_exposes_original_request(self):
+        api = client.API(self.config)
+        with mock.patch.object(api.opener, 'open', return_value=io.BytesIO(b'invalid json')):
+            with self.assertRaises(client.WorkError) as failure:
+                api.call('POST', '/tasks/task/renew', {'lease_id': 'lease', 'expected_revision': 7}, 'key')
+        self.assertEqual(failure.exception.envelope['error']['code'], 'invalid_response')
+        self.assertEqual(failure.exception.envelope['error']['details']['request']['body']['expected_revision'], 7)
+
     def test_explicit_task_read_does_not_need_a_mapping(self):
         def handler(method, path, body):
             if '/resolve?' in path:
@@ -318,10 +383,61 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn(self.settings['token'], json.dumps(result))
 
     def test_wrapper_renews_before_start_and_propagates_exit(self):
+        handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
         code, result, _ = self.invoke('run', '--project', 'project', '--task', 'task', '--', sys.executable, '-c', 'raise SystemExit(7)')
         self.assertEqual((code, result['exit_code']), (7, 7))
         self.assertEqual(self.calls[-1][1], '/v1/tasks/task/renew')
         self.assertEqual(self.calls[-1][2], {'expected_revision': 7, 'lease_id': 'lease'})
+        self.assertEqual({sig: signal.getsignal(sig) for sig in handlers}, handlers)
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX process-group signal semantics')
+    def test_wrapper_signals_stop_child_and_term_ignoring_grandchild(self):
+        executable = Path(__file__).resolve().parents[1] / 'agent-work'
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(signal=sig):
+                child_ready = Path(self.tmp.name) / f'child-{sig}'
+                grandchild_ready = Path(self.tmp.name) / f'grandchild-{sig}'
+                marker = Path(self.tmp.name) / f'orphan-wrote-{sig}'
+                grandchild_code = ('import os, signal, time; from pathlib import Path; '
+                    'signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+                    f'Path({str(grandchild_ready)!r}).write_text(str(os.getpid())); '
+                    f'time.sleep(0.8); Path({str(marker)!r}).touch()')
+                child_code = ('import os, subprocess, sys, time; from pathlib import Path; '
+                    f'subprocess.Popen([sys.executable, "-c", {grandchild_code!r}]); '
+                    f'Path({str(child_ready)!r}).write_text(str(os.getpid())); time.sleep(5)')
+                wrapper = subprocess.Popen([str(executable), '--config', str(self.config), '--json',
+                    '--project', 'project', 'run', '--task', 'task', '--', sys.executable, '-c', child_code],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                child_pid = None
+                try:
+                    deadline = time.monotonic() + 5
+                    while not grandchild_ready.exists() or not child_ready.exists():
+                        self.assertIsNone(wrapper.poll(), 'wrapper exited before child startup')
+                        self.assertLess(time.monotonic(), deadline, 'child/grandchild startup timed out')
+                        time.sleep(0.01)
+                    child_pid = int(child_ready.read_text())
+                    wrapper.send_signal(sig)  # Signal only the wrapper, never the child group.
+                    out, err = wrapper.communicate(timeout=10)
+                    self.assertEqual(wrapper.returncode, 128 + sig, err)
+                    result = json.loads(out)
+                    self.assertEqual(result['error']['code'], 'interrupted')
+                    if sig != signal.SIGINT:
+                        self.assertEqual(result['error']['details']['signal'], sig)
+                    time.sleep(0.9)  # A surviving TERM-ignoring descendant would write now.
+                    self.assertFalse(marker.exists(), 'orphan grandchild continued after wrapper termination')
+                    for pid in (child_pid, int(grandchild_ready.read_text())):
+                        proc_stat = Path(f'/proc/{pid}/stat')
+                        if proc_stat.exists():
+                            self.assertEqual(proc_stat.read_text().split(') ')[1][0], 'Z')
+                finally:
+                    if wrapper.poll() is None:
+                        wrapper.kill()
+                    wrapper.communicate(timeout=5)
+                    if child_pid is not None:
+                        try:
+                            os.killpg(child_pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
 
     def test_wrapper_initial_renew_failure_never_starts_child(self):
         self.handler = lambda m, p, b: (409, {'error': {'code': 'lease_expired', 'message': 'Expired', 'details': {}}}) if p.endswith('/renew') else None

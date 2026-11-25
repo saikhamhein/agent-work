@@ -24,6 +24,13 @@ class WorkError(Exception):
         super().__init__(message)
 
 
+class RunInterrupted(WorkError):
+    def __init__(self, signum):
+        super().__init__('interrupted', 'Wrapper interrupted; child process group stopped. Inspect context before resuming.',
+                         {'signal': signum})
+        self.exit_code = 128 + signum
+
+
 class UsageParser(argparse.ArgumentParser):
     def error(self, message):
         raise WorkError('invalid_request', message)
@@ -84,6 +91,20 @@ class API:
             headers['Idempotency-Key'] = key
         request = urllib.request.Request(self.url + '/v1' + path, method=method,
             headers=headers, data=None if body is None else json.dumps(body).encode('utf-8'))
+
+        def ambiguous_details():
+            if method != 'POST':
+                return {}
+            # Capture the actual serialized request, including any fetched revision.
+            # This is an error diagnostic only: nothing is queued or saved locally.
+            original = {'idempotency_key': key, 'request': {
+                'method': method, 'path': '/v1' + path,
+                'body': json.loads(request.data) if request.data is not None else None}}
+            safe = redact(original, self.token)
+            if safe != original:
+                safe['request_redacted'] = True
+            return safe
+
         try:
             with self.opener.open(request, timeout=30) as response:
                 data = redact(json.load(response), self.token)
@@ -97,13 +118,12 @@ class API:
                 if not isinstance(item['code'], str) or not isinstance(item['message'], str) or not isinstance(item.get('details', {}), dict):
                     raise ValueError()
             except (ValueError, KeyError, TypeError):
-                raise WorkError('invalid_response', f'Service returned HTTP {error.code} without a valid error envelope.') from None
+                raise WorkError('invalid_response', f'Service returned HTTP {error.code} without a valid error envelope.', ambiguous_details()) from None
             raise WorkError(item['code'], item['message'], item.get('details', {})) from None
         except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException):
-            details = {'idempotency_key': key} if key else {}
-            raise WorkError('service_unavailable', 'Agent Work service unavailable; no local work queued. Mutation outcome may be unknown; inspect context before retrying the identical request with its original key.', details) from None
+            raise WorkError('service_unavailable', 'Agent Work service unavailable; no local work queued. Mutation outcome may be unknown; inspect context before retrying the identical request with its original key.', ambiguous_details()) from None
         except (ValueError, UnicodeError):
-            raise WorkError('invalid_response', 'Service returned invalid JSON.') from None
+            raise WorkError('invalid_response', 'Service returned invalid JSON.', ambiguous_details()) from None
 
     def identity(self):
         current = self.call('GET', '/sessions/me')
@@ -273,19 +293,31 @@ def ensure_revision(api, body, path):
 
 
 def stop_child(child):
+    if os.name == 'posix':
+        # The leader may already have exited while its descendants keep working.
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            child.wait()
+            return
+        try:
+            child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        # Always stop remaining group members, including TERM-ignoring grandchildren.
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.wait()
+        return
     if child.poll() is not None:
         return
     try:
-        if os.name == 'posix':
-            os.killpg(child.pid, signal.SIGTERM)
-        else:
-            child.terminate()
+        child.terminate()
         child.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        if os.name == 'posix':
-            os.killpg(child.pid, signal.SIGKILL)
-        else:
-            child.kill()
+        child.kill()
         child.wait()
     except ProcessLookupError:
         child.wait()
@@ -313,10 +345,29 @@ def run_command(api, args):
             {'expected_revision': current['revision'], 'lease_id': lease_id}, str(uuid.uuid4()))
 
     task = renew(task)  # Failure prevents the command from starting.
-    # Child stdout goes to stderr in JSON mode, leaving stdout one machine-readable result.
-    child = subprocess.Popen(argv, start_new_session=(os.name == 'posix'),
-                             stdout=sys.stderr if args.json else None)
+    child = None
+    launching = True
+    pending_signal = None
+    previous_handlers = {}
+
+    def interrupted(signum, frame):
+        nonlocal pending_signal
+        if launching:
+            # Finish assigning the Popen handle before unwinding cleanup.
+            pending_signal = signum
+        else:
+            raise RunInterrupted(signum)
+
     try:
+        for sig in (signal.SIGTERM, getattr(signal, 'SIGHUP', None)):
+            if sig is not None:
+                previous_handlers[sig] = signal.signal(sig, interrupted)
+        # Child stdout goes to stderr in JSON mode, leaving stdout one result.
+        child = subprocess.Popen(argv, start_new_session=(os.name == 'posix'),
+                                 stdout=sys.stderr if args.json else None)
+        launching = False
+        if pending_signal is not None:
+            raise RunInterrupted(pending_signal)
         while True:
             try:
                 code = child.wait(timeout=args.interval)
@@ -328,8 +379,17 @@ def run_command(api, args):
                     raise WorkError('ownership_conflict', 'Lease changed or needs recovery; child terminated.')
                 task = renew(task)
     except BaseException:
-        stop_child(child)
+        # A second termination signal must not interrupt group cleanup.
+        for sig in (*previous_handlers, signal.SIGINT):
+            if sig not in previous_handlers:
+                previous_handlers[sig] = signal.getsignal(sig)
+            signal.signal(sig, signal.SIG_IGN)
+        if child is not None:
+            stop_child(child)
         raise
+    finally:
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
 
 
 def execute(args):
@@ -451,7 +511,7 @@ def main(argv=None):
             print(f"Error [{item['code']}]: {item['message']}", file=sys.stderr)
             if item['details']:
                 print(json.dumps(item['details'], ensure_ascii=False), file=sys.stderr)
-        return 1
+        return getattr(error, 'exit_code', 1)
     except KeyboardInterrupt:
         error = WorkError('interrupted', 'Command interrupted; inspect context before resuming work.')
         print(json.dumps(error.envelope) if json_mode else str(error), file=sys.stdout if json_mode else sys.stderr)
