@@ -20,6 +20,13 @@ completion, restart, takeover fencing, explicit outage failure/no local queue,
 and removed CLI commands. It does not launch agents or prove a deployed pilot.
 Optional AGENT_WORK_SERVER/AGENT_WORK_CLI select explicit executable paths.
 
+`python3 -m unittest discover -s tests -p 'test_install.py' -v` checks reusable
+deployment specifications, unique private credentials and file modes, custom
+endpoint/backend ports, overwrite refusal, and non-mutating preflight/conflict
+handling. Preflight tests mock host commands/accounts; they never install a
+service or require root. Actual root installation still needs an operational
+check on the target host.
+
 Freshness tests change only `owner_last_seen_at` in temporary `tasks.body` JSON;
 this small schema adapter must be updated if internal storage changes. They never
 rewrite events, revisions, or idempotency responses. The live fixture stops the

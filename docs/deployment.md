@@ -1,65 +1,63 @@
 # Private deployment
 
-Runbook only. The minimal implementation is locally verified; deployment remains unverified. See [current status](status.md). These are operator steps for an authorized installation; no existing service/configuration is changed by local development.
+The reusable installer is tracked at [`deploy/install.py`](../deploy/install.py). Use the same script on each Linux/systemd host with that host's endpoint and session specifications. No deployment script needs to be recreated. Deployment remains unverified until the root installation and live checks succeed; see [current status](status.md).
 
 ## Separate layout
 
 | Item | Agent-work location |
 | --- | --- |
 | Binary | `/usr/local/bin/agent-work-server` |
+| CLI / shared skill | `/usr/local/bin/agent-work` / `/usr/local/share/agent-work/skill/agent-work` |
 | Config | `/etc/agent-work/server.toml`, root:agent-work, mode 0640 |
 | Database | `/var/lib/agent-work/work.sqlite`, dedicated account, mode 0600 |
 | Unit | `/etc/systemd/system/agent-work.service` |
 | Listener / private proxy | Loopback `127.0.0.1:8790` / tailnet HTTPS `8791`, after collision check |
-| Per-chat client JSON | Private mode-0600 file; one unique identity/token per active session |
+| Per-chat client JSON | `CLIENT_HOME/.config/agent-work/sessions/NAME.json`, mode 0600 |
 
 Keep agent-memory's state, user service, port, and credentials separate. All agent-work sessions have identical API permissions.
 
-## Prepare
+## Prepare and install
 
-1. Record the reviewed candidate SHA and current [verification status](status.md). Build/test the minimal product before installation.
-2. Confirm target host, free ports, existing services, and `tailscale serve status --json`; do not overwrite an existing mapping.
-3. Edit a private copy of `deploy/sessions.example.json` with actual provider/machine labels. Run the helper outside the repository:
+Requires Linux/systemd, Python 3.9+, an authenticated Tailscale node with HTTPS available, and a normal local user for client configs. Rust/Cargo and a C compiler are needed to build from source. Review the source and current [verification status](status.md), then build the selected clean commit:
 
 ```sh
-python3 scripts/provision-local.py --output-directory /PRIVATE/NEW/agent-work-config \
-  --database /var/lib/agent-work/work.sqlite --sessions-file /PRIVATE/sessions.json \
-  --url https://NODE.TAILNET.ts.net:8791
+cargo build --release --locked
+git rev-parse HEAD
+sha256sum target/release/agent-work-server
+cp deploy/sessions.example.json "$HOME/agent-work-sessions.json"
 ```
 
-4. Check generated server paths against the unit. Distribute only each session's own client JSON. The server needs hashes, not plaintext tokens; no other service credentials are reused.
-5. Use a fresh database. Minimal schema version 2 rejects old/unknown stores without changing them; no migration is provided. Keep any old local store aside rather than overwriting it.
+Edit that session file with the actual agents' provider and machine labels. Each item requires `name`, `provider`, and `machine`; optional `native_chat_id` records the real chat identifier as metadata. For a Codex chat, use its actual chat ID as `name` too, so the skill finds `sessions/$CODEX_THREAD_ID.json`. A session specification contains no generated tokens. Keep host-specific specifications and generated credentials outside tracked files.
 
-## Install
-
-Create the dedicated account only if it does not already exist. The unit's executable/config paths must match the installation.
+Run the tracked installer from the selected checkout, substituting the reviewed commit, built binary hash, ordinary username, and this node's Tailscale DNS URL. The backend port defaults to 8790; `--listen-port` changes it. The HTTPS port comes from `--url` and defaults to 443 when omitted.
 
 ```sh
-sudo useradd --system --user-group --home-dir /var/lib/agent-work --shell /usr/sbin/nologin agent-work
-sudo install -d -o root -g agent-work -m 0750 /etc/agent-work
-sudo install -d -o agent-work -g agent-work -m 0700 /var/lib/agent-work
-sudo install -o root -g root -m 0755 target/release/agent-work-server /usr/local/bin/agent-work-server
-sudo install -o root -g agent-work -m 0640 /PRIVATE/NEW/agent-work-config/server.toml /etc/agent-work/server.toml
-sudo install -o root -g root -m 0644 deploy/agent-work.service /etc/systemd/system/agent-work.service
-sudo -u agent-work /usr/local/bin/agent-work-server init --database /var/lib/agent-work/work.sqlite
-sudo -u agent-work /usr/local/bin/agent-work-server check --config /etc/agent-work/server.toml
-sudo systemd-analyze verify /etc/systemd/system/agent-work.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now agent-work
+python3 deploy/install.py --check-only \
+  --sessions-file "$HOME/agent-work-sessions.json" --client-user USERNAME \
+  --url https://NODE.TAILNET.ts.net:8791 \
+  --expected-commit REVIEWED_FULL_COMMIT_SHA --binary-sha256 BUILT_BINARY_SHA256 \
+  --install-skills
 ```
 
-`init` is first-install only. Restart uses the existing store. The unit limits ordinary persistent writes to its state directory and grants no capabilities. [systemd reference](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html).
+Preflight checks inputs, the clean source commit/binary, existing paths/account/service, the backend socket, the node's Tailscale DNS name, and existing Serve mappings. It creates no accounts, credentials, installation files or services. It can run without sudo when the operator can read Tailscale status.
+
+For an authorized installation, run **the same command with `sudo python3` and remove `--check-only`**. The installer generates unique private credentials, installs the server/CLI/skill and hardened unit, initializes a fresh database, starts the service, adds only the new private endpoint, and checks authenticated HTTPS, missing-token rejection, preserved mappings, and service restart. It prints a report without tokens and records it in `/var/lib/agent-work/deployment.json`.
+
+`--install-skills` also links the shared skill into the specified user's `.agents/skills/agent-work` and `.claude/skills/agent-work`. It does not register chats, create projects/tickets, or map repositories; each agent follows [agent setup](agent-workflow.md) using its own config. Distribute only each session's own JSON to remote clients, privately.
+
+This is a **fresh-install command**, reusable on new machines. It refuses existing installations, accounts, databases, credentials, and skill links. To restart an existing installation, use `sudo systemctl restart agent-work`; do not regenerate credentials or run `init` again. After a partial failure, inspect the reported state and finish or repair it explicitly; do not delete an existing store to force a rerun. In-place upgrades and schema migration are not automated. Minimal schema version 2 rejects old/unknown stores without changing them.
+
+The unit limits ordinary persistent writes to its state directory and grants no capabilities. [systemd reference](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html).
 
 ## Private access and restart
 
-Configure only a free dedicated endpoint; retain existing mappings. Serve exposes the loopback service privately within the tailnet, and background mode persists until disabled. [Tailscale Serve reference](https://tailscale.com/docs/reference/tailscale-cli/serve).
+The installer configures a free dedicated endpoint and retains existing mappings. Serve exposes the loopback service privately within the tailnet, and background mode persists until disabled. [Tailscale Serve reference](https://tailscale.com/docs/reference/tailscale-cli/serve).
 
 ```sh
-sudo tailscale serve --bg --https=8791 http://127.0.0.1:8790
 tailscale serve status --json
 ```
 
-Confirm tailnet policy permits only intended clients. Use the returned HTTPS URL in each private client config; verify registration/context from another machine, missing bearer token rejection, loopback binding, and unchanged existing services. Do not use Funnel or public listeners. Remove only this endpoint with `sudo tailscale serve --https=8791 off`; never reset other mappings.
+Confirm tailnet policy permits only intended clients. Verify registration/context from another machine, loopback binding, and unchanged existing services. Do not use Funnel or public listeners. Remove only this endpoint with `sudo tailscale serve --https=8791 off`; never reset other mappings.
 
 Restart: `sudo systemctl restart agent-work`, inspect status/journal, then read context/events. Ownership persists through restart; stale is derived from last owner activity, without automatic release. Fetch live state before continuing work.
 

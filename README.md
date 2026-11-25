@@ -63,7 +63,7 @@ Ownership remains until release/completion/takeover. After 1800 seconds without 
 
 ## Operations and checks
 
-[Deployment notes](docs/deployment.md) cover a separate loopback service, private Tailscale access, and SQLite snapshots. No deployment or real active-session pilot has been performed for this scope.
+[Deployment notes](docs/deployment.md) describe the tracked, reusable [`deploy/install.py`](deploy/install.py) installer, a separate loopback service, private Tailscale access, and SQLite snapshots. Supply each host's endpoint and session file; the installer provides a read-only preflight and refuses existing data. No deployment or real active-session pilot has been performed for this scope.
 
 Run only the suites relevant to a change; final integrated commands/results belong in the handoff:
 

@@ -31,4 +31,8 @@ Helper/config cleanup previously checked role-free single/three-session generati
 
 ## Remaining operations
 
-No deployment or actual user configuration changes were performed. Review a concrete separate installation, then verify private access and backup/restore operationally. Check shared-board visibility with actual independently active sessions; deployment, restore drill, and real-session pilot remain unverified. [Deployment runbook](deployment.md).
+The private repository is pushed to [saikhamhein/agent-work](https://github.com/saikhamhein/agent-work). The shared skill is tracked at `skill/agent-work/SKILL.md`. The earlier one-off `/tmp/deploy-agent-work-sai-rog.py` is superseded by the reusable tracked `deploy/install.py`; use the [deployment runbook](deployment.md) for its inputs and commands.
+
+Installer/helper validation: all 10 `tests/test_install.py` checks passed with resource warnings treated as errors. Two temporary CLI provisioning checks (legacy specifications and optional chat metadata/custom ports) passed actual release-server `init`/`check`, private mode checks, secret-output checks and overwrite refusal. Python compilation, local Markdown links and whitespace checks passed. An independent read-only review found a privileged HTTPS-port probe issue, which was fixed and covered by a regression check; no further actionable findings. This does not change the 48 product tests recorded above; backend/CLI code is unchanged and their suites were not rerun.
+
+No root deployment or actual user configuration changes were performed. On `sai-rog`, sudo requires a locally entered password. Root installation, private live access, backup/restore, and shared visibility with independently active sessions remain unverified. Fresh installations never overwrite existing state; upgrades and adding sessions to an existing service still need explicit operator steps.

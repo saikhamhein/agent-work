@@ -9,4 +9,5 @@ __pycache__/
 *.secret
 /config.local.toml
 /client.local.json
+/.deployment/
 .DS_Store
