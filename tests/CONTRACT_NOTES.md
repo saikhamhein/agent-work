@@ -91,3 +91,10 @@ limits, all CLI command combinations, or exact expiry-boundary clock injection.
 After integration run `cargo fmt --check`, `cargo test --no-fail-fast`, and
 `python3 -m unittest discover -s tests -p 'test_cli_*.py' -v` on the resulting head.
 Record backend failures and fixture adaptations separately before changing tests.
+
+## Subsequent real-executable verification
+
+The local simulation harness and its results on integrated base `a31dc7f` are in
+[`LIVE_WORKFLOW_REPORT.md`](LIVE_WORKFLOW_REPORT.md). This later result supersedes
+the initial scaffold-only limitation for the scenarios it exercises, while the
+initial handoff evidence above remains historical.
