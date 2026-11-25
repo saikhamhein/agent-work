@@ -59,3 +59,18 @@ changes after independent review of integrated commit `a31dc7f`.
   grandchild after cleanup. Signal handler restoration is also checked.
 - Only the relevant Python suite was run for this follow-up; no server changes,
   deployment, or real backend integration were performed.
+
+## Final launch-race correction — 2026-11-25
+
+Follow-up to `8a3975694c8c3852e9ab07c4b8fd64eb02ac922a`: include SIGINT in
+the deferred launch handler alongside SIGTERM/SIGHUP. This prevents unwinding
+before `Popen` returns the child handle, so cleanup always has the spawned
+process group available. The production change is one line.
+
+`python3 -m unittest discover -s client/tests -v`: 29 passed. The new
+deterministic regression calls real Popen, waits for its TERM-ignoring
+grandchild, delivers actual SIGINT before returning the Popen handle, and checks
+exit 130, restored SIGINT/SIGTERM/SIGHUP handlers, stopped child/grandchild, and
+no delayed orphan marker. Existing nonzero-exit and signal tests still pass.
+`python3 -m py_compile client/agent_work.py` and staged `git diff --check` pass.
+Only client files changed; no backend or deployment checks were run.

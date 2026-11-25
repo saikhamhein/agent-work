@@ -359,7 +359,7 @@ def run_command(api, args):
             raise RunInterrupted(signum)
 
     try:
-        for sig in (signal.SIGTERM, getattr(signal, 'SIGHUP', None)):
+        for sig in (signal.SIGTERM, getattr(signal, 'SIGHUP', None), signal.SIGINT):
             if sig is not None:
                 previous_handlers[sig] = signal.signal(sig, interrupted)
         # Child stdout goes to stderr in JSON mode, leaving stdout one result.

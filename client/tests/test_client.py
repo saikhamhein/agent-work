@@ -391,6 +391,48 @@ class ClientTests(unittest.TestCase):
         self.assertEqual({sig: signal.getsignal(sig) for sig in handlers}, handlers)
 
     @unittest.skipUnless(os.name == 'posix', 'POSIX process-group signal semantics')
+    def test_sigint_after_spawn_before_popen_returns_cleans_group(self):
+        handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+        grandchild_ready = Path(self.tmp.name) / 'launch-grandchild'
+        marker = Path(self.tmp.name) / 'launch-orphan-marker'
+        grandchild_code = ('import os, signal, time; from pathlib import Path; '
+            'signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+            f'Path({str(grandchild_ready)!r}).write_text(str(os.getpid())); '
+            f'time.sleep(0.8); Path({str(marker)!r}).touch()')
+        child_code = ('import subprocess, sys, time; '
+            f'subprocess.Popen([sys.executable, "-c", {grandchild_code!r}]); time.sleep(5)')
+        real_popen = subprocess.Popen
+        spawned = []
+
+        def spawn_then_interrupt(*args, **kwargs):
+            child = real_popen(*args, **kwargs)
+            spawned.append(child)
+            deadline = time.monotonic() + 5
+            while not grandchild_ready.exists():
+                self.assertLess(time.monotonic(), deadline, 'grandchild startup timed out')
+                time.sleep(0.01)
+            # Actual OS signal after spawn, while run_command still has child=None.
+            os.kill(os.getpid(), signal.SIGINT)
+            return child
+
+        try:
+            with mock.patch.object(client.subprocess, 'Popen', side_effect=spawn_then_interrupt):
+                code, result, _ = self.invoke('run', '--project', 'project', '--task', 'task', '--',
+                    sys.executable, '-c', child_code)
+            self.assertEqual((code, result['error']['code']), (130, 'interrupted'))
+            self.assertEqual(result['error']['details']['signal'], signal.SIGINT)
+            self.assertEqual({sig: signal.getsignal(sig) for sig in handlers}, handlers)
+            self.assertIsNotNone(spawned[0].poll(), 'child survived SIGINT during Popen')
+            time.sleep(0.9)
+            self.assertFalse(marker.exists(), 'grandchild continued after launch interruption')
+            proc_stat = Path(f'/proc/{int(grandchild_ready.read_text())}/stat')
+            if proc_stat.exists():
+                self.assertEqual(proc_stat.read_text().split(') ')[1][0], 'Z')
+        finally:
+            for child in spawned:
+                client.stop_child(child)
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX process-group signal semantics')
     def test_wrapper_signals_stop_child_and_term_ignoring_grandchild(self):
         executable = Path(__file__).resolve().parents[1] / 'agent-work'
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
