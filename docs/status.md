@@ -1,58 +1,46 @@
 # Current handoff — 2026-11-25
 
-Scope: passive shared ownership visibility: equal sessions, open/working/done tickets, atomic path claims, owner progress/blockers, advisory staleness, explicit takeover, and events. [Requirements](requirements.md) and [contract](api-contract.md) are authoritative.
+The product remains a passive ownership board: equal chats, open/working/done tickets, atomic path claims, progress/blockers, advisory freshness, explicit stale takeover and events. It does not start or wake agents. [Requirements](requirements.md) and [API contract](api-contract.md) define the behavior.
 
-Local implementation verified and independently reviewed at **`c6c8467346e201d03bafcf26d2ad0a2ff31cc3f4`**: backend `fd3c1f2`, CLI `2ad5d12`, replacement QA `c6c8467`. Earlier orchestration results do not apply.
+## Current change
 
-## Verification
+The user explicitly chose **one credential per machine**, separate non-secret chat ownership IDs, and a **systemd user service like agent-memory**. Old per-chat credentials will be replaced, without a compatibility authentication path. Database schema remains version 2; existing tickets, sessions, mappings and events are retained.
 
-Coordinator executed these checks; documentation owner read the command outputs before recording them. No suites were rerun for this docs-only update.
+Machine authentication, CLI selection, shared skill and credential provisioning are implemented over base commit `6f4ed1f543c8665c527f7a759917eaacb1bf768c`. The user-service installer and one-time system-service cleanup are implemented and reviewed. This source change has not yet been deployed.
+
+Coordinator observed these checks against the current auth implementation:
 
 | Check | Result |
 | --- | --- |
-| `cargo fmt --check` | Passed |
-| `cargo test --locked --offline --no-fail-fast` | 26 passed: 9 unit + 17 independent ownership-board tests |
-| `python3 -m unittest discover -s client/tests -v` | 19 passed |
-| `cargo build --release --locked --offline` | Passed |
-| Release-binary `PYTHONWARNINGS=error::ResourceWarning` suite `tests/test_board_cli.py` | All 3 passed |
-| `cargo clippy --locked --offline --all-targets -- -D warnings` | Passed |
-| Diff/working tree before this documentation update | Clean |
+| Rust unit/ownership/machine-auth tests | 30 passed |
+| Rust formatting and Clippy, all targets, warnings denied | Passed |
+| Python CLI tests | 27 passed |
+| Client installer tests | 7 passed |
+| User installer/provisioning tests | 17 passed |
+| Cleanup/snapshot/helper tests | 10 passed |
+| Release build | Passed |
+| Real release-server CLI scenarios | 4 passed |
 
-**48 distinct tests passed.** Real-executable tests use two synthetic equal sessions and temporary state: ownership/progress visibility, overlap/release/completion/restart, explicit stale takeover/fencing, and removed-command rejection. They are local simulations, not a deployed or actual-provider pilot.
+The real-server suite uses temporary state: multiple chats share one credential, retain separate ownership, register without changing the credential file or restarting the server, and exercise claim conflicts, progress, restart and stale takeover. These are local simulations. Independent machine-auth/backend/CLI review found no actionable issues. The cleanup tests verify database/snapshot contents, private file modes, refusal of unknown files/existing destinations, and restart of the old service on copy failure. Installer checks cover database adoption, legacy credential removal after readiness, updates preserving config/database, and unchanged Tailscale mappings. These checks use temporary state and mocked host operations; the actual migration has not run. An independent review found the scripts compatible with ROG's current layout.
 
-Release binary SHA256:
+New release binary SHA256:
+
 ```text
-c4cf2d6d78a452e4897da6c437f126d128c0e6cc6f7ea26afa21bc53e7d9735a
+7da7acd3494206b87fe4fa911544a76d51a108f2efe96ea17cc1ffde6a8713b3
 ```
 
-Independent reviewer `01a210bc-31d8-7d10-942d-a52106ffb720`: **9/10, no actionable correctness or leftover-scope findings**, exact reviewed candidate above. Final verdict read directly through native `wait_threads`. Claims, owner writes, pure freshness reads, takeover/revisions/replay match the reduced contract; removed orchestration features are absent from production routes/schema/config/CLI. Review was read-only with no suites rerun.
+## What is currently installed
 
-Helper/config cleanup previously checked role-free single/three-session generation, unique token/session pairs, matching hashes, 0700/0600 modes, no secret output/overwrite, input/URL restrictions, and local links. [Scope-change journal](../journal/2026-11-25-scope-change.md) records the product reduction.
+The old **system** service remains active on `sai-rog` at source `ab3a0a5d7e55ac86f6205182fc11c7eeb83fbbfa`, with binary SHA256 `c4cf2d6d78a452e4897da6c437f126d128c0e6cc6f7ea26afa21bc53e7d9735a`. It still uses the superseded per-chat authentication. Do not confuse the new source with the installed service.
 
-## Deployment and operations
+Its private endpoint is `https://sai-rog.tail8d2936.ts.net:8791`, forwarding to `127.0.0.1:8790`. The earlier deployment verified authenticated health, 401 without a token, restart, shared ownership across two actual Codex chats and unchanged agent-memory user service/HTTPS 8787 mapping. The office laptop later connected successfully with the old client; its completed setup ticket is recorded in board history.
 
-The private repository is pushed to [saikhamhein/agent-work](https://github.com/saikhamhein/agent-work). The shared skill is tracked at `skill/agent-work/SKILL.md`. The earlier one-off `/tmp/deploy-agent-work-sai-rog.py` is superseded by the reusable tracked `deploy/install.py`; use the [deployment runbook](deployment.md) for its inputs and commands.
+The user will run the one-time sudo cleanup; subsequent installation and operation use ordinary-user commands. Follow the tracked [deployment runbook](deployment.md). Cleanup copies and verifies the existing database before removing the earlier system installation, and leaves Tailscale unchanged. User installation then creates fresh machine credentials. Office client updates use `ssh sai-latitude-5550` and must preserve the uncommitted documents/journal in `/home/sai/probe/agent-work`.
 
-Skill compatibility checked against official Codex, Claude Code and DeepSeek Harness documentation. One instruction-only `SKILL.md` uses `name`/`description` frontmatter, common CLI commands and an assigned config path for every agent. It passed the Codex skill-creator validator and Claude Code strict validation in a temporary discovery directory. The installed DeepSeek filesystem provider discovered a temporary `user-agents` symlink and loaded the exact skill body with no warnings. These are format/discovery checks, not a live three-agent service pilot. See [shared agent setup](agent-workflow.md).
+Stable project ID: `08278f8d-469e-4085-872d-94d3f7880e15`. Current root ownership ID: `0712096e-8a05-4834-a690-85ae82a27fad`. Machine-auth work ticket: `19d223e7-6e1b-42a6-a3f5-da3923f8cd52`.
 
-Installer/helper validation: all 10 `tests/test_install.py` checks passed with resource warnings treated as errors. Two temporary CLI provisioning checks (legacy specifications and optional chat metadata/custom ports) passed actual release-server `init`/`check`, private mode checks, secret-output checks and overwrite refusal. Python compilation, local Markdown links and whitespace checks passed. An independent read-only review found a privileged HTTPS-port probe issue, which was fixed and covered by a regression check; no further actionable findings. This does not change the 48 product tests recorded above; backend/CLI code is unchanged and their suites were not rerun.
+## Agent setup and limits
 
-The real read-only installer preflight passed on `sai-rog` at commit `d5487f6`, using private ignored specifications at `.deployment/sessions.json`, the two actual Codex chat IDs, client user `sai`, backend port 8790 and `https://sai-rog.tail8d2936.ts.net:8791`. It generated no credentials or installation state. The release binary still matches SHA256 `c4cf2d6d78a452e4897da6c437f126d128c0e6cc6f7ea26afa21bc53e7d9735a`.
+The shared instruction-only skill is tracked in `skill/agent-work/SKILL.md`. One machine config serves Claude Code, Codex and DeepSeek Harness; each chat registers and explicitly selects its own ownership ID. Earlier skill format/discovery checks passed against all three tools. Actual Claude/DeepSeek service usage and a deployed snapshot/restore drill remain unverified.
 
-On 2026-11-25 the user ran the tracked root installer successfully on `sai-rog` at **`ab3a0a5d7e55ac86f6205182fc11c7eeb83fbbfa`**. Its report confirms authenticated HTTPS, 401 without a token, service restart and preserved prior Tailscale mappings. Coordinator independently verified:
-
-- `agent-work.service` is enabled, active/running, under dedicated user `agent-work`.
-- The installed binary matches the release SHA256 above; installed shared skill contents match the tracked source.
-- Backend listens only on `127.0.0.1:8790`; authenticated loopback and `https://sai-rog.tail8d2936.ts.net:8791` health return 200 with API version 1; both reject missing tokens with 401.
-- This chat's client config is owned by `sai` with mode 0600; its config/session directories have mode 0700.
-- Existing agent-memory user service remains active, and its HTTPS 8787 mapping is unchanged.
-- Actual root chat registered as session `0712096e-8a05-4834-a690-85ae82a27fad`; stable project `08278f8d-469e-4085-872d-94d3f7880e15` maps this checkout. Deployment-verification task: `70d8f13b-9abe-4d79-a577-d9d9b510ae38`.
-- Two actual Codex chats completed the live visibility pilot using distinct credentials. CLI chat `01a210a6-84fc-75f1-8209-3b96e81605dd` saw the root ticket/owner/paths, reported its duplicate claim rejected with `invalid_state`, and created/claimed/checkpointed/completed disjoint ticket `6236eb10-f762-4e4a-a493-c4e5fbdaefce`. Coordinator independently reread context/events: root ownership stayed at revision 2; the second ticket was done at revision 4 with the second session's identity, and events 7–10 recorded its lifecycle. Latest event cursor at that check: 10.
-
-The deployed database's snapshot/restore drill, access from a separate machine, and actual Claude/DeepSeek usage remain unverified. Fresh installations never overwrite existing state; upgrades and adding sessions to an existing service still need explicit operator steps.
-
-## Office-laptop client installer
-
-Added tracked `deploy/install-client.py`, a user-level Python installer for the CLI and shared skill. It needs no sudo/Rust and does not create a server, credentials, or local database. Installation copies work independently of the source checkout. Identical reruns are allowed; conflicting files/links are refused before mutation, and existing private configs are untouched. See [client setup](deployment.md#client-installation).
-
-Six focused `tests/test_install_client.py` checks passed with resource warnings treated as errors, using temporary user directories and the actual installed CLI. They cover checkout independence, both shared-skill discovery links, non-mutating preflight, credential-preserving reruns, and file/dangling-link/parent conflicts. Installer help and Python compilation passed. Backend/server installation behavior is unchanged; their suites were not rerun. Linux was exercised; macOS and the office laptop remain untested. Next: user runs the client installer, then supplies SSH access for connection/session setup.
+The private repository is [saikhamhein/agent-work](https://github.com/saikhamhein/agent-work). All installers and migration scripts are tracked; no installation depends on a one-off temporary script. See the [machine-auth decision journal](../journal/2026-11-25-machine-auth.md) for the correction.

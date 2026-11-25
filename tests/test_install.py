@@ -5,8 +5,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-from types import SimpleNamespace
 import tempfile
+import sqlite3
+import contextlib
+import io
 import unittest
 from unittest.mock import patch
 
@@ -23,41 +25,39 @@ class InstallationInputs(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.addCleanup(os.umask, os.umask(0o077))
-        self.sessions = self.root / 'specifications.json'
+        self.machines = self.root / 'specifications.json'
         self.specifications = [
-            {'name': 'chat-a', 'provider': 'codex', 'machine': 'host-a', 'native_chat_id': 'chat-a'},
-            {'name': 'chat-b', 'provider': 'claude', 'machine': 'host-b'},
+            {'name': 'host-a', 'machine': 'fresh-host'},
+            {'name': 'host-b', 'machine': 'other-host'},
         ]
-        self.sessions.write_text(json.dumps(self.specifications))
+        self.machines.write_text(json.dumps(self.specifications))
 
     def test_private_bundles_reuse_specifications_but_not_credentials(self):
-        sessions = PROVISION.load_sessions(self.sessions)
+        machines = PROVISION.load_machines(self.machines)
         credentials = set()
-        identities = set()
         for name in ('first-install', 'second-install'):
             output = self.root / name
-            manifest = PROVISION.provision(output, self.root / 'work.sqlite', sessions,
+            manifest = PROVISION.provision(output, self.root / 'work.sqlite', machines,
                                             'https://another-node.example:9443', 9980)
             self.assertEqual(output.stat().st_mode & 0o777, 0o700)
-            self.assertEqual(manifest[0]['native_chat_id'], 'chat-a')
             server = (output / 'server.toml').read_text()
             self.assertIn('listen = "127.0.0.1:9980"', server)
             for item in manifest:
                 client = json.loads((output / item['client_file']).read_text())
                 self.assertNotIn(client['token'], server)
                 self.assertIn(hashlib.sha256(client['token'].encode()).hexdigest(), server)
-                self.assertIn(client['session_id'], server)
+                self.assertNotIn('session_id', client)
+                self.assertNotIn('session_id', server)
+                self.assertIn('machine = '+json.dumps(client['machine']), server)
                 self.assertEqual(client['url'], 'https://another-node.example:9443')
                 credentials.add(client['token'])
-                identities.add(client['session_id'])
             for path in output.iterdir():
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(len(credentials), 4)
-        self.assertEqual(len(identities), 4)
 
     def test_existing_credentials_are_never_replaced(self):
         output = self.root / 'existing'
-        arguments = (output, self.root / 'board.sqlite', PROVISION.load_sessions(self.sessions), 'http://127.0.0.1:8790')
+        arguments = (output, self.root / 'board.sqlite', PROVISION.load_machines(self.machines), 'http://127.0.0.1:8790')
         PROVISION.provision(*arguments)
         original = {path.name: path.read_bytes() for path in output.iterdir()}
         with self.assertRaises(FileExistsError):
@@ -76,90 +76,216 @@ class InstallationInputs(unittest.TestCase):
     def test_unsafe_or_duplicate_session_specs_are_rejected(self):
         for specs in ([{**self.specifications[0], 'name': '../escape'}],
                       [self.specifications[0], self.specifications[0]],
-                      [{**self.specifications[0], 'native_chat_id': ''}],
+                      [{**self.specifications[0], 'name':'other-name'},self.specifications[0]],
+                      [{**self.specifications[0], 'machine': '\0'}],
+                      [{**self.specifications[0], 'session_id': 'old-credential'}],
                       [{**self.specifications[0], 'token': 'not-an-input'}]):
             with self.subTest(specs=specs):
-                self.sessions.write_text(json.dumps(specs))
+                self.machines.write_text(json.dumps(specs))
                 with self.assertRaises(ValueError):
-                    PROVISION.load_sessions(self.sessions)
+                    PROVISION.load_machines(self.machines)
 
-    def preflight(self, url='https://fresh-host.example:9876', existing_mapping=False, existing_path=False, dirty=False):
-        source = self.root / 'checkout'
-        (source / 'target/release').mkdir(parents=True)
-        (source / 'target/release/agent-work-server').write_bytes(b'test-release-binary')
-        home = self.root / 'operator'
-        home.mkdir()
-        layout = {key: self.root / ('installed-' + key) for key in INSTALLER.LAYOUT}
-        if existing_path:
-            layout['state'].mkdir()
-            (layout['state'] / 'work.sqlite').write_bytes(b'previous-data')
-        args = argparse.Namespace(expected_commit='a' * 40,
-                                  binary_sha256=hashlib.sha256(b'test-release-binary').hexdigest(),
-                                  listen_port=9875, url=url, client_user='operator',
-                                  sessions_file=self.sessions, install_skills=True)
-        commands = []
+    def setup_installation(self, update=False, adopt=False):
+        self.source = self.root / 'checkout'
+        (self.source / 'target/release').mkdir(parents=True)
+        (self.source / 'target/release/agent-work-server').write_bytes(b'test-release-binary')
+        (self.source / 'deploy').mkdir()
+        (self.source / 'deploy/agent-work.service').write_text('[Service]\nExecStart=%h/.local/bin/agent-work-server\n')
+        self.home = self.root / 'operator'
+        self.home.mkdir()
+        self.layout = {'binary': self.home / '.local/bin/agent-work-server',
+                       'config': self.home / '.config/agent-work',
+                       'state': self.home / '.local/share/agent-work',
+                       'unit': self.home / '.config/systemd/user/agent-work.service'}
+        self.args = argparse.Namespace(expected_commit='a' * 40,
+                                       binary_sha256=hashlib.sha256(b'test-release-binary').hexdigest(),
+                                       listen_port=None, url='https://fresh-host.example:9876',
+                                       machines_file=self.machines, update=update, use_existing_database=adopt)
+        self.mapping = {}
+        self.dirty = False
+        self.commands = []
+        if update or adopt:
+            self.layout['state'].mkdir(parents=True)
+            self.create_database(self.layout['state'] / 'work.sqlite')
+        if update:
+            self.layout['config'].mkdir(parents=True)
+            (self.layout['config'] / 'server.toml').write_text('listen = "127.0.0.1:9875"\ndatabase = ' + json.dumps(str(self.layout['state'] / 'work.sqlite')) + '\n')
+            (self.layout['config'] / 'client.json').write_text(json.dumps({'url': self.args.url, 'machine': 'fresh-host', 'token': 'existing-private-token'}))
+            self.layout['binary'].parent.mkdir(parents=True)
+            self.layout['binary'].write_bytes(b'old server')
+            self.layout['unit'].parent.mkdir(parents=True)
+            self.layout['unit'].write_text('old unit')
+            self.args.machines_file = None
 
-        def run(command):
-            commands.append([str(value) for value in command])
-            if 'rev-parse' in command:
-                return 'a' * 40
-            if 'status' in command and command[0] == 'git':
-                return ' M README.md' if dirty else ''
-            if command[0] == 'systemctl':
-                return 'not-found'
-            if command[:3] == ['tailscale', 'serve', 'status']:
-                return json.dumps({'TCP': {'9876': {'HTTPS': True}}} if existing_mapping else {})
+    def create_database(self, path):
+        with contextlib.closing(sqlite3.connect(path)) as database, database:
+            database.execute('PRAGMA user_version=2')
+            for table in ('sessions', 'projects', 'tasks', 'mappings', 'events', 'idempotency'):
+                database.execute('CREATE TABLE ' + table + '(body TEXT)')
+            database.execute("INSERT INTO tasks VALUES ('existing work')")
+
+    def fake_run(self, command):
+        command = [str(value) for value in command]
+        self.commands.append(command)
+        if 'rev-parse' in command:
+            return 'a' * 40
+        if 'status' in command and command[0] == 'git':
+            return ' M README.md' if self.dirty else ''
+        if command[0] == 'systemctl':
+            return 'active' if 'is-active' in command else 'not-found'
+        if command[:3] == ['tailscale', 'serve', 'status']:
+            return json.dumps(self.mapping)
+        if command[:2] == ['tailscale', 'status']:
             return json.dumps({'BackendState': 'Running', 'Self': {'DNSName': 'fresh-host.example.'}})
+        if command[0] == 'tailscale' and 'serve' in command:
+            self.mapping.setdefault('TCP', {})['9876'] = {'HTTPS': True}
+            self.mapping.setdefault('Web', {})['fresh-host.example:9876'] = {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:8790'}}}
+        if 'init' in command:
+            self.create_database(Path(command[-1]))
+        return ''
 
-        operator = SimpleNamespace(pw_uid=os.getuid() or 1000, pw_gid=os.getgid(), pw_dir=str(home))
-
-        def account(name):
-            if name == 'operator':
-                return operator
-            raise KeyError(name)
-
-        with patch.object(INSTALLER, 'SOURCE', source), patch.object(INSTALLER, 'LAYOUT', layout), \
-                patch.object(INSTALLER, 'run', side_effect=run), patch.object(INSTALLER.shutil, 'which', return_value='/test/command'), \
-                patch.object(INSTALLER.pwd, 'getpwnam', side_effect=account), \
-                patch.object(INSTALLER.grp, 'getgrnam', side_effect=KeyError), patch.object(INSTALLER.socket, 'socket') as socket_mock:
+    @contextlib.contextmanager
+    def environment(self):
+        with patch.object(INSTALLER, 'SOURCE', self.source), patch.object(INSTALLER, 'USER_DIRECTORY', self.home), \
+                patch.object(INSTALLER, 'LAYOUT', self.layout), patch.object(INSTALLER, 'run', side_effect=self.fake_run), \
+                patch.object(INSTALLER.shutil, 'which', return_value='/test/command'), \
+                patch.object(INSTALLER.os, 'geteuid', return_value=os.getuid() or 1000), \
+                patch.object(INSTALLER.socket, 'gethostname', return_value='fresh-host'), \
+                patch.object(INSTALLER.socket, 'socket') as socket_mock:
             def bind(address):
                 if address[1] < 1024:
                     raise PermissionError('Cannot bind privileged host port without root')
             socket_mock.return_value.__enter__.return_value.bind.side_effect = bind
-            try:
-                result = INSTALLER.preflight(args)
-            finally:
-                for key, path in layout.items():
-                    self.assertEqual(path.exists(), key == 'state' and existing_path)
-                if existing_path:
-                    self.assertEqual((layout['state'] / 'work.sqlite').read_bytes(), b'previous-data')
-                self.assertFalse((home / '.config').exists())
-                self.assertTrue(all('useradd' not in command and 'enable' not in command for command in commands))
-        return result
+            yield
 
     def test_check_only_accepts_another_host_without_writing(self):
-        result = self.preflight()
-        self.assertEqual(result[4], 9876)
+        self.setup_installation()
+        with self.environment():
+            result = INSTALLER.preflight(self.args)
+        self.assertEqual(result['https_port'], 9876)
+        self.assertEqual(list(self.home.iterdir()), [])
+        self.assertTrue(all('useradd' not in command and 'enable' not in command for command in self.commands))
 
     def test_check_only_does_not_bind_tailscale_https_port(self):
-        result = self.preflight(url='https://fresh-host.example')
-        self.assertEqual(result[4], 443)
+        self.setup_installation()
+        self.args.url = 'https://fresh-host.example'
+        with self.environment():
+            self.assertEqual(INSTALLER.preflight(self.args)['https_port'], 443)
 
     def test_check_only_rejects_foreign_endpoint(self):
-        with self.assertRaisesRegex(ValueError, 'hostname must match'):
-            self.preflight(url='https://wrong-host.example:9876')
+        self.setup_installation()
+        self.args.url = 'https://wrong-host.example:9876'
+        with self.environment(), self.assertRaisesRegex(ValueError, 'hostname must match'):
+            INSTALLER.preflight(self.args)
 
-    def test_check_only_preserves_existing_installation(self):
-        with self.assertRaisesRegex(ValueError, 'Existing installation path'):
-            self.preflight(existing_path=True)
+    def test_fresh_install_preserves_existing_configuration(self):
+        self.setup_installation()
+        self.layout['config'].mkdir(parents=True)
+        original = self.layout['config'] / 'client.json'
+        original.write_bytes(b'existing credential')
+        with self.environment(), self.assertRaisesRegex(ValueError, 'Existing installation path'):
+            INSTALLER.preflight(self.args)
+        self.assertEqual(original.read_bytes(), b'existing credential')
 
-    def test_check_only_rejects_existing_proxy(self):
-        with self.assertRaisesRegex(ValueError, 'already has a Tailscale mapping'):
-            self.preflight(existing_mapping=True)
+    def test_reuses_exact_mapping_and_preserves_other_service(self):
+        self.setup_installation()
+        self.mapping = {'TCP': {'9876': {'HTTPS': True}, '8787': {'HTTPS': True}},
+                        'Web': {'fresh-host.example:9876': {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:8790'}}},
+                                'fresh-host.example:8787': {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:8787'}}}}}
+        original = json.dumps(self.mapping, sort_keys=True)
+        with self.environment():
+            self.assertTrue(INSTALLER.preflight(self.args)['mapped'])
+        self.assertEqual(json.dumps(self.mapping, sort_keys=True), original)
+
+    def test_check_only_rejects_different_existing_proxy(self):
+        self.setup_installation()
+        self.mapping = {'TCP': {'9876': {'HTTPS': True}}, 'Web': {'fresh-host.example:9876': {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:9999'}}}}}
+        with self.environment(), self.assertRaisesRegex(ValueError, 'different Tailscale mapping'):
+            INSTALLER.preflight(self.args)
 
     def test_check_only_rejects_uncommitted_source(self):
-        with self.assertRaisesRegex(ValueError, 'working tree changes'):
-            self.preflight(dirty=True)
+        self.setup_installation()
+        self.dirty = True
+        with self.environment(), self.assertRaisesRegex(ValueError, 'working tree changes'):
+            INSTALLER.preflight(self.args)
+
+    def test_database_adoption_validates_and_does_not_change_board(self):
+        self.setup_installation(adopt=True)
+        database = self.layout['state'] / 'work.sqlite'
+        original = database.read_bytes()
+        backups = self.layout['state'] / 'backups'
+        backups.mkdir()
+        (backups / 'system-handoff.sqlite').write_bytes(b'preserved snapshot')
+        with self.environment():
+            INSTALLER.preflight(self.args)
+        self.assertEqual(database.read_bytes(), original)
+        self.assertFalse(self.layout['config'].exists())
+
+    def test_update_preserves_credentials_and_database(self):
+        self.setup_installation(update=True)
+        database = self.layout['state'] / 'work.sqlite'
+        originals = {path: path.read_bytes() for path in [database, self.layout['config'] / 'server.toml', self.layout['config'] / 'client.json']}
+        with self.environment(), patch.object(INSTALLER, 'wait_ready'), \
+                patch.object(INSTALLER, 'health', return_value=(401, None)), contextlib.redirect_stdout(io.StringIO()):
+            prepared = INSTALLER.preflight(self.args)
+            INSTALLER.install(self.args, prepared)
+        self.assertEqual({path: path.read_bytes() for path in originals}, originals)
+        self.assertEqual(self.layout['binary'].read_bytes(), b'test-release-binary')
+        self.assertTrue((self.home / '.local/bin/agent-work').is_file())
+        self.assertTrue(any(command[:3] == ['systemctl', '--user', 'restart'] for command in self.commands))
+        self.assertFalse(any('sudo' in command or 'useradd' in command for command in self.commands))
+
+    def test_database_adoption_preserves_legacy_credentials_until_success(self):
+        self.setup_installation(adopt=True)
+        self.layout['config'].mkdir(parents=True)
+        legacy_directory = self.layout['config'] / 'sessions'
+        legacy_directory.mkdir()
+        legacy = legacy_directory / 'old-chat.json'
+        legacy.write_text('old token')
+        manifest = self.layout['config'] / 'sessions.json'
+        manifest.write_text('[]')
+        with self.environment():
+            prepared = INSTALLER.preflight(self.args)
+        self.assertEqual(set(prepared['legacy_files']), {legacy, manifest})
+        self.assertEqual(legacy.read_text(), 'old token')
+        with self.environment(), patch.object(INSTALLER, 'wait_ready', side_effect=RuntimeError('not ready')), \
+                self.assertRaisesRegex(RuntimeError, 'not ready'):
+            INSTALLER.install(self.args, prepared)
+        self.assertEqual(legacy.read_text(), 'old token')
+
+    def test_invalid_backend_port_is_rejected_before_binding(self):
+        self.setup_installation()
+        self.args.listen_port = 65536
+        with self.environment(), self.assertRaisesRegex(ValueError, 'listen port'):
+            INSTALLER.preflight(self.args)
+
+    def test_successful_adoption_retires_legacy_tokens_and_preserves_work(self):
+        self.setup_installation(adopt=True)
+        self.layout['config'].mkdir(parents=True)
+        legacy_directory = self.layout['config'] / 'sessions'
+        legacy_directory.mkdir()
+        (legacy_directory / 'old-chat.json').write_text('old token')
+        (self.layout['config'] / 'sessions.json').write_text('[]')
+        database = self.layout['state'] / 'work.sqlite'
+        original = database.read_bytes()
+        with self.environment(), patch.object(INSTALLER, 'wait_ready'), \
+                patch.object(INSTALLER, 'health', return_value=(401, None)), contextlib.redirect_stdout(io.StringIO()):
+            prepared = INSTALLER.preflight(self.args)
+            INSTALLER.install(self.args, prepared)
+        self.assertEqual(database.read_bytes(), original)
+        self.assertFalse(legacy_directory.exists())
+        self.assertFalse((self.layout['config'] / 'sessions.json').exists())
+        client = json.loads((self.layout['config'] / 'client.json').read_text())
+        self.assertEqual(client['machine'], 'fresh-host')
+        self.assertNotIn('session_id', client)
+        self.assertEqual((self.layout['config'] / 'client.json').stat().st_mode & 0o777, 0o600)
+        self.assertFalse(any('init' in command for command in self.commands))
+
+    def test_root_is_rejected_even_for_check_only(self):
+        self.setup_installation()
+        with self.environment(), patch.object(INSTALLER.os, 'geteuid', return_value=0), \
+                self.assertRaisesRegex(ValueError, 'without sudo'):
+            INSTALLER.preflight(self.args)
 
 
 if __name__ == '__main__':

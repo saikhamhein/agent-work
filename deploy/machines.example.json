@@ -1,0 +1,4 @@
+[
+  {"name":"server","machine":"REPLACE_SERVER_HOSTNAME"},
+  {"name":"office-laptop","machine":"REPLACE_OFFICE_HOSTNAME"}
+]

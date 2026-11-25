@@ -3,6 +3,7 @@
 import argparse
 import http.client
 import json
+import os
 from pathlib import Path
 import stat
 import subprocess
@@ -46,20 +47,19 @@ def redact(value, token):
 
 
 class API:
-    def __init__(self, path):
+    def __init__(self, path, session_id=None):
         try:
             path = Path(path)
             if stat.S_IMODE(path.stat().st_mode) & 0o077:
                 raise WorkError('configuration_error', 'Client config must be private (chmod 600).')
             self.settings = json.loads(path.read_text(encoding='utf-8'))
-            if set(self.settings) - {'url', 'token', 'session_id', 'machine', 'project_id'}:
+            if set(self.settings) - {'url', 'token', 'machine', 'project_id'}:
                 raise ValueError()
             self.url = self.settings['url'].rstrip('/')
             self.token = self.settings['token']
-            self.session_id = self.settings['session_id']
             self.machine = self.settings['machine']
             if not all(isinstance(v, str) and v.strip() for v in
-                       (self.url, self.token, self.session_id, self.machine)):
+                       (self.url, self.token, self.machine)):
                 raise ValueError()
             parsed = urllib.parse.urlsplit(self.url)
             if (parsed.scheme not in ('http', 'https') or not parsed.hostname or
@@ -70,11 +70,23 @@ class API:
             if any(c.isspace() for c in self.token):
                 raise ValueError()
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            raise WorkError('configuration_error', 'Read a valid private agent-work config with url, token, session_id and machine.') from None
+            raise WorkError('configuration_error', 'Read a valid private agent-work config with url, token and machine.') from None
+        self.session_id = session_id if session_id is not None else os.environ.get('AGENT_WORK_SESSION_ID')
+        if self.session_id is not None and (not isinstance(self.session_id, str) or
+                not self.session_id or any(c.isspace() or ord(c) < 33 or ord(c) > 126 for c in self.session_id)):
+            raise WorkError('invalid_request', 'Select a nonempty session ID without whitespace or control characters.')
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+    def require_session(self):
+        if self.session_id is None:
+            raise WorkError('session_required', 'Register this chat with session register --provider PROVIDER [--native-chat-id CHAT_ID], then select the returned ID with --session-id ID or AGENT_WORK_SESSION_ID.')
 
     def call(self, method, path, body=None, key=None):
         headers = {'Authorization': 'Bearer ' + self.token, 'Accept': 'application/json'}
+        if path != '/health':
+            self.require_session()
+        if self.session_id is not None:
+            headers['X-Agent-Session'] = self.session_id
         if body is not None:
             headers['Content-Type'] = 'application/json'
         if method == 'POST':
@@ -90,7 +102,7 @@ class API:
             # Capture the actual serialized request, including any fetched revision.
             # This is an error diagnostic only: nothing is queued or saved locally.
             original = {'idempotency_key': key, 'request': {
-                'method': method, 'path': '/v1' + path,
+                'method': method, 'path': '/v1' + path, 'session_id': self.session_id,
                 'body': json.loads(request.data) if request.data is not None else None}}
             safe = redact(original, self.token)
             if safe != original:
@@ -120,7 +132,7 @@ class API:
     def identity(self):
         current = self.call('GET', '/sessions/me')
         if current.get('id') != self.session_id or current.get('machine') != self.machine:
-            raise WorkError('identity_mismatch', 'Config session_id/machine differs from the credential-bound registered session.')
+            raise WorkError('identity_mismatch', 'Selected session ID/machine differs from the registered session.')
         return current
 
 
@@ -142,6 +154,7 @@ def globals_for(parser, defaults=False):
     parser.add_argument('--config', type=Path, **({'default': CONFIG} if defaults else opts))
     parser.add_argument('--json', action='store_true', **opts)
     parser.add_argument('--project', help='Stable project ID; otherwise resolve this checkout mapping', **opts)
+    parser.add_argument('--session-id', help='Chat session ID; overrides AGENT_WORK_SESSION_ID', **opts)
 
 
 # Fields map directly to the minimal API. [] denotes repeatable string flags.
@@ -244,17 +257,24 @@ def ensure_revision(api, body, path):
 
 def execute(args):
     body = input_body(args) if args.operation in SCHEMAS else None
-    api = API(args.config)
+    api = API(args.config, args.session_id)
     op = args.operation
     if body is not None and op in ('session register', 'project map'):
         if 'machine' in body and body['machine'] != api.machine:
-            raise WorkError('identity_mismatch', 'Machine must match config and credential-bound identity.')
+            raise WorkError('identity_mismatch', 'Machine must match the machine config.')
         body['machine'] = api.machine
     if op == 'session register':
         body.setdefault('native_chat_id', None)
+        if api.session_id is None:
+            if body['native_chat_id'] is not None:
+                name = 'agent-work:' + json.dumps([api.machine, body['provider'], body['native_chat_id']],
+                                                 ensure_ascii=False, separators=(',', ':'))
+                api.session_id = str(uuid.uuid5(uuid.NAMESPACE_URL, name))
+            else:
+                api.session_id = str(uuid.uuid4())
         result = api.call('POST', '/sessions', body, args.idempotency_key or str(uuid.uuid4()))
         if result.get('id') != api.session_id or result.get('machine') != api.machine:
-            raise WorkError('identity_mismatch', 'Registered identity differs from config; correct config before proceeding.')
+            raise WorkError('identity_mismatch', 'Registered identity differs from the selected/generated session ID or machine.')
         return result
     me = api.identity()
     if op == 'session show':

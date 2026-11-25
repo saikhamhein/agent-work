@@ -1,5 +1,0 @@
-[
-  {"name":"codex-session","provider":"codex","machine":"REPLACE_MACHINE"},
-  {"name":"claude-session","provider":"claude","machine":"REPLACE_MACHINE"},
-  {"name":"deepseek-session","provider":"deepseek","machine":"REPLACE_MACHINE"}
-]

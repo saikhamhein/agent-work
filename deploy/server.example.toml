@@ -1,13 +1,13 @@
-# Unusable placeholders. Generate separate agent-work credentials for each session.
+# Unusable placeholders. Provision one credential per machine.
 listen = "127.0.0.1:8790"
-database = "/var/lib/agent-work/work.sqlite"
+database = "/home/USERNAME/.local/share/agent-work/work.sqlite"
 
 [[tokens]]
-name = "codex-session"
+name = "sai-rog"
 sha256 = "REPLACE_WITH_NEW_64_CHARACTER_LOWERCASE_SHA256"
-session_id = "REPLACE_WITH_UNIQUE_SESSION_UUID"
+machine = "sai-rog"
 
 [[tokens]]
-name = "claude-session"
+name = "office-laptop"
 sha256 = "REPLACE_WITH_DIFFERENT_NEW_64_CHARACTER_LOWERCASE_SHA256"
-session_id = "REPLACE_WITH_DIFFERENT_UNIQUE_SESSION_UUID"
+machine = "REPLACE_OFFICE_MACHINE"

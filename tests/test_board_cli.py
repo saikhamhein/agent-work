@@ -44,7 +44,8 @@ class BoardCLI(unittest.TestCase):
         self.config = self.root / 'server.toml'
         self.process = None
         self.project = None
-        self.tokens = {actor: secrets.token_urlsafe(32) for actor in ('a', 'b')}
+        machine_token = secrets.token_urlsafe(32)
+        self.tokens = {actor: machine_token for actor in ('a', 'b')}
         self.ids = {actor: str(uuid.uuid4()) for actor in self.tokens}
         self.clients = {}
         with socket.socket() as reserved:
@@ -52,15 +53,15 @@ class BoardCLI(unittest.TestCase):
             port = reserved.getsockname()[1]
         self.url = f'http://127.0.0.1:{port}'
         config = [f'listen = "127.0.0.1:{port}"', f'database = {json.dumps(str(self.db))}']
+        config += ['[[tokens]]', 'name = "qa-machine"',
+                   f'sha256 = "{hashlib.sha256(machine_token.encode()).hexdigest()}"',
+                   'machine = "qa-local"']
         for actor, token in self.tokens.items():
-            config += ['[[tokens]]', f'name = "qa-{actor}"',
-                       f'sha256 = "{hashlib.sha256(token.encode()).hexdigest()}"',
-                       f'session_id = "{self.ids[actor]}"']
             home = self.root / 'clients' / actor
             home.mkdir(parents=True, mode=0o700)
             client = home / 'client.json'
             client.write_text(json.dumps({'url': self.url, 'token': token,
-                                          'session_id': self.ids[actor], 'machine': 'qa-local'}))
+                                          'machine': 'qa-local'}))
             client.chmod(0o600)
             self.clients[actor] = client
         self.config.write_text('\n'.join(config) + '\n')
@@ -119,7 +120,7 @@ class BoardCLI(unittest.TestCase):
         self.assertEqual(process.returncode, 0, self.safe(self.log.read_text()))
 
     def invoke(self, actor, *args, body=None, readable=False):
-        command = [sys.executable, str(CLI), '--config', str(self.clients[actor])]
+        command = [sys.executable, str(CLI), '--config', str(self.clients[actor]), '--session-id', self.ids[actor]]
         if not readable:
             command += ['--json']
         if self.project:
@@ -127,9 +128,8 @@ class BoardCLI(unittest.TestCase):
         command += list(args)
         if body is not None:
             command += ['--file', '-']
-        env = dict(os.environ, HOME=str(self.clients[actor].parent),
-                   XDG_CONFIG_HOME=str(self.clients[actor].parent / 'config'),
-                   PYTHONDONTWRITEBYTECODE='1')
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+        env.pop('AGENT_WORK_SESSION_ID', None)
         result = subprocess.run(command, cwd=self.root, env=env, input=None if body is None else json.dumps(body),
                                 capture_output=True, text=True, timeout=10)
         self.assertFalse(any(token in result.stdout + result.stderr for token in self.tokens.values()),
@@ -151,6 +151,33 @@ class BoardCLI(unittest.TestCase):
 
     def task(self, title, paths):
         return self.call('a', 'task', 'create', body={'title': title, 'paths': paths})
+
+    def test_new_chats_register_with_one_machine_config_without_server_or_credential_changes(self):
+        original_config = self.clients['a'].read_bytes()
+        original_server_config = self.config.read_bytes()
+        pid = self.process.pid
+        env = dict(os.environ)
+        env.pop('AGENT_WORK_SESSION_ID', None)
+
+        def chat(*arguments):
+            result = subprocess.run([sys.executable, str(CLI), '--config', str(self.clients['a']),
+                                     '--json', '--project', self.project['id'], *arguments],
+                                    cwd=self.root, env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, self.safe(result.stdout + result.stderr))
+            self.assertNotIn(self.tokens['a'], result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        first = chat('session', 'register', '--provider', 'claude', '--native-chat-id', 'new-chat-one')
+        second = chat('session', 'register', '--provider', 'deepseek', '--native-chat-id', 'new-chat-two')
+        self.assertNotEqual(first['id'], second['id'])
+        self.assertEqual(chat('session', 'register', '--provider', 'claude', '--native-chat-id', 'new-chat-one'), first)
+        context = chat('--session-id', second['id'], 'context')
+        self.assertEqual(context['session']['id'], second['id'])
+        self.assertEqual(first['machine'], second['machine'])
+        self.assertEqual(self.clients['a'].read_bytes(), original_config)
+        self.assertEqual(self.config.read_bytes(), original_server_config)
+        self.assertEqual(self.process.pid, pid)
+        self.assertIsNone(self.process.poll())
 
     def test_another_agent_sees_owner_progress_conflicts_release_completion_and_restart(self):
         for name in ('checkout-a', 'checkout-b'):

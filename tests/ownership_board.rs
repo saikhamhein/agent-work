@@ -938,7 +938,7 @@ fn configuration_accepts_equal_sessions_and_rejects_the_removed_role_field() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("server.toml");
     let valid = format!(
-        "listen = \"127.0.0.1:8790\"\ndatabase = {:?}\n[[tokens]]\nname = \"qa\"\nsha256 = \"{}\"\nsession_id = \"qa\"\n",
+        "listen = \"127.0.0.1:8790\"\ndatabase = {:?}\n[[tokens]]\nname = \"qa\"\nsha256 = \"{}\"\nmachine = \"qa\"\n",
         temp.path().join("board.sqlite").to_str().unwrap(),
         "a".repeat(64)
     );

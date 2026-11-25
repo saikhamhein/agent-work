@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate separate agent-work session credentials; print paths, never secrets."""
+"""Generate separate agent-work machine credentials; print paths, never secrets."""
 import argparse
 import hashlib
 import json
@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 import secrets
 import sys
-import uuid
 from urllib.parse import urlsplit
 
 
@@ -23,26 +22,28 @@ def validate_url(address):
     return url
 
 
-def load_sessions(path):
-    sessions = json.loads(Path(path).read_text())
-    if not isinstance(sessions, list) or not sessions:
-        raise ValueError('sessions file must contain a nonempty JSON list')
+def load_machines(path):
+    machines = json.loads(Path(path).read_text())
+    if not isinstance(machines, list) or not machines:
+        raise ValueError('machines file must contain a nonempty JSON list')
     names = set()
-    for item in sessions:
-        if not isinstance(item, dict) or not {'name', 'provider', 'machine'} <= set(item) or set(item) - {'name', 'provider', 'machine', 'native_chat_id'}:
-            raise ValueError('each session requires name, provider, machine; native_chat_id is optional')
+    identities = set()
+    for item in machines:
+        if not isinstance(item, dict) or set(item) != {'name', 'machine'}:
+            raise ValueError('each machine requires exactly name and machine')
         name = item['name']
-        if not isinstance(name, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}', name) or name in names or name == 'sessions':
-            raise ValueError('session names must be unique safe filenames (1-64 characters)')
+        if not isinstance(name, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}', name) or name in names or name == 'machines':
+            raise ValueError('machine credential names must be unique safe filenames (1-64 characters)')
         names.add(name)
-        keys = ('provider', 'machine', 'native_chat_id') if 'native_chat_id' in item else ('provider', 'machine')
-        if any(not isinstance(item[k], str) or not item[k].strip() or '\0' in item[k] for k in keys):
-            raise ValueError('provider, machine and supplied native_chat_id must be nonempty strings')
-    return sessions
+        machine = item['machine']
+        if not isinstance(machine, str) or not machine.strip() or '\0' in machine or machine in identities:
+            raise ValueError('machine names must be nonempty and unique')
+        identities.add(machine)
+    return machines
 
 
-def provision(output, database, sessions, url, listen_port=8790):
-    """Write a fresh private bundle. Inputs must come from load_sessions."""
+def provision(output, database, machines, url, listen_port=8790):
+    """Write a fresh private bundle. Inputs must come from load_machines."""
     if not database.is_absolute():
         raise ValueError('database must be absolute')
     validate_url(url)
@@ -52,19 +53,18 @@ def provision(output, database, sessions, url, listen_port=8790):
     output.mkdir(mode=0o700, exist_ok=False)
     config = [f'listen = "127.0.0.1:{listen_port}"', 'database = ' + json.dumps(str(database)), '']
     manifest = []
-    for item in sessions:
+    for item in machines:
         secret = secrets.token_urlsafe(32)
-        session_id = str(uuid.uuid4())
         digest = hashlib.sha256(secret.encode()).hexdigest()
-        client = {'url': url.rstrip('/'), 'token': secret, 'session_id': session_id, 'machine': item['machine']}
+        client = {'url': url.rstrip('/'), 'token': secret, 'machine': item['machine']}
         with (output / (item['name'] + '.json')).open('x') as handle:
             json.dump(client, handle, indent=2)
             handle.write('\n')
-        config += ['[[tokens]]', 'name = ' + json.dumps(item['name']), 'sha256 = ' + json.dumps(digest), 'session_id = ' + json.dumps(session_id), '']
-        manifest.append({**item, 'session_id': session_id, 'client_file': item['name'] + '.json'})
+        config += ['[[tokens]]', 'name = ' + json.dumps(item['name']), 'sha256 = ' + json.dumps(digest), 'machine = ' + json.dumps(item['machine']), '']
+        manifest.append({**item, 'client_file': item['name'] + '.json'})
     with (output / 'server.toml').open('x') as handle:
         handle.write('\n'.join(config))
-    with (output / 'sessions.json').open('x') as handle:
+    with (output / 'machines.json').open('x') as handle:
         json.dump(manifest, handle, indent=2)
         handle.write('\n')
     return manifest
@@ -74,15 +74,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-directory', required=True, type=Path)
     parser.add_argument('--database', required=True, type=Path)
-    parser.add_argument('--sessions-file', required=True, type=Path)
+    parser.add_argument('--machines-file', required=True, type=Path)
     parser.add_argument('--url', default='http://127.0.0.1:8790')
     parser.add_argument('--listen-port', default=8790, type=int)
     args = parser.parse_args()
-    sessions = load_sessions(args.sessions_file)
+    machines = load_machines(args.machines_file)
     output = args.output_directory.resolve()
-    provision(output, args.database, sessions, args.url, args.listen_port)
+    provision(output, args.database, machines, args.url, args.listen_port)
     print('Created private configuration directory: ' + str(output))
-    print('Server: server.toml; session metadata: sessions.json; distribute one client JSON per session.')
+    print('Server: server.toml; machine metadata: machines.json; distribute one client JSON per machine.')
     return 0
 
 

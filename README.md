@@ -8,9 +8,9 @@ active agents → Python CLI → private Rust/Axum service → SQLite + events
 
 All sessions have the same permissions. The board does not start, wake, message, or dispatch agents.
 
-Agents use the [shared skill](skill/agent-work/SKILL.md), which runs the CLI with a separate private config for each active chat. Registered projects should reference the skill in their agent instructions so checks happen at task start and after interruption. See [agent setup](docs/agent-workflow.md).
+Agents use the [shared skill](skill/agent-work/SKILL.md), which runs the CLI with one private credential config per machine and a separate ownership ID per chat. Registered projects should reference the skill in their agent instructions so checks happen at task start and after interruption. See [agent setup](docs/agent-workflow.md).
 
-Status: deployed on `sai-rog` with a private HTTPS API, installed CLI and shared skill. The [current handoff](docs/status.md) records the installed revision, verification, 48 product tests and remaining operational checks. Examples follow the [minimal API contract](docs/api-contract.md).
+Status: the earlier deployment is active on `sai-rog`; the machine-authentication and user-service replacement is being prepared. The [current handoff](docs/status.md) records the installed revision, verification, validation results and remaining operational checks. Examples follow the [minimal API contract](docs/api-contract.md).
 
 ## Install on a client laptop
 
@@ -21,7 +21,7 @@ git clone https://github.com/saikhamhein/agent-work.git "$HOME/agent-work"
 python3 "$HOME/agent-work/deploy/install-client.py"
 ```
 
-No sudo or Rust build is needed. This tracked installer installs the CLI and one shared skill for Claude Code, Codex and DeepSeek Harness under your home directory. It leaves server access and each chat's credentials for the configuration step. The laptop connects to the existing board on `sai-rog`; [deployment notes](docs/deployment.md) describe the client/server installers separately.
+No sudo or Rust build is needed. This tracked installer installs the CLI and one shared skill for Claude Code, Codex and DeepSeek Harness under your home directory. Configure one machine credential separately; new chats register their own non-secret ownership IDs. The laptop connects to the existing board on `sai-rog`; [deployment notes](docs/deployment.md) describe the client/server installers separately.
 
 ## Local setup
 
@@ -30,23 +30,25 @@ Requires Rust 1.85+, Cargo, a C compiler for bundled SQLite, and Python 3.9+ for
 ```sh
 cargo build --release --locked
 aw_demo_dir=$(mktemp -d)
-cp deploy/sessions.example.json "$aw_demo_dir/sessions.json"
+cp deploy/machines.example.json "$aw_demo_dir/machines.json"
 # Edit machine labels in the copied specifications before provisioning.
 python3 scripts/provision-local.py --output-directory "$aw_demo_dir/config" \
-  --database "$aw_demo_dir/work.sqlite" --sessions-file "$aw_demo_dir/sessions.json"
+  --database "$aw_demo_dir/work.sqlite" --machines-file "$aw_demo_dir/machines.json"
 target/release/agent-work-server init --database "$aw_demo_dir/work.sqlite"
 target/release/agent-work-server check --config "$aw_demo_dir/config/server.toml"
 target/release/agent-work-server serve --config "$aw_demo_dir/config/server.toml"
 ```
 
-The foreground server stops on Ctrl-C. In another terminal, use the same temporary directory path. Each active chat receives its own client JSON; the server holds hashes only. The helper refuses existing output, prints no credentials, and creates mode-0700 directory/mode-0600 files. Keep generated credentials outside the repository and separate from agent-memory.
+The foreground server stops on Ctrl-C. In another terminal, use the same temporary directory path. Each machine receives one client JSON shared by its chats; the server holds hashes only. The helper refuses existing output, prints no credentials, and creates mode-0700 directory/mode-0600 files. Keep generated credentials outside the repository and separate from agent-memory.
 
 ## Use the board
 
-Register once with the matching provider and optional actual chat ID; create a project or use an existing project ID. Every separate checkout/worktree root maps explicitly to that stable ID.
+Register each chat with the matching provider and optional actual chat ID; create a project or use an existing project ID. Every separate checkout/worktree root maps explicitly to that stable ID.
 
 ```sh
 python3 client/agent_work.py --config CLIENT.json session register --provider codex --native-chat-id CHAT_ID
+# Keep the returned id in this chat's shell only, or pass --session-id ID explicitly.
+export AGENT_WORK_SESSION_ID=RETURNED_CHAT_SESSION_ID
 python3 client/agent_work.py --config CLIENT.json project create --name example
 python3 client/agent_work.py --config CLIENT.json --project PROJECT_ID project map --path /absolute/checkout
 python3 client/agent_work.py --config CLIENT.json --project PROJECT_ID context
@@ -74,7 +76,7 @@ Ownership remains until release/completion/takeover. After 1800 seconds without 
 
 ## Operations and checks
 
-[Deployment notes](docs/deployment.md) describe the tracked, reusable [`deploy/install.py`](deploy/install.py) installer, a separate loopback service, private Tailscale access, and SQLite snapshots. Supply each host's endpoint and session file; the installer provides a read-only preflight and refuses existing data. The initial deployment uses `https://sai-rog.tail8d2936.ts.net:8791`; API access requires an assigned session credential.
+[Deployment notes](docs/deployment.md) describe the tracked, reusable [`deploy/install.py`](deploy/install.py) installer, a user service without sudo, private Tailscale access, and SQLite snapshots. Supply each host's endpoint and machine file; the installer provides a read-only preflight and refuses existing data. The initial deployment uses `https://sai-rog.tail8d2936.ts.net:8791`; API access requires the machine credential plus this chat's selected ownership ID.
 
 Run only the suites relevant to a change; final integrated commands/results belong in the handoff:
 

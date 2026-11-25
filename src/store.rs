@@ -1,4 +1,4 @@
-use crate::{Error, Result, Token, model::*};
+use crate::{Error, Result, auth::Actor, model::*};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::{
@@ -50,7 +50,7 @@ impl Store {
     }
     pub(crate) fn request(
         &self,
-        actor: Token,
+        actor: Actor,
         method: String,
         path: String,
         query: Vec<(String, String)>,
@@ -60,6 +60,16 @@ impl Store {
         let mut db = self.db.lock().map_err(|_| Error::internal())?;
         if method == "GET" {
             let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
+            if path != "/v1/health" {
+                match load(&tx, "sessions", &actor.session_id) {
+                    Ok(session) if session["machine"] != actor.machine => {
+                        return Err(Error::forbidden());
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.status == 404 => {}
+                    Err(e) => return Err(e),
+                }
+            }
             let response = read(&tx, &actor, &path, &query, now())?;
             tx.commit()?;
             return Ok((200, response));
@@ -77,14 +87,29 @@ impl Store {
         }
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let at = now();
-        if path != "/v1/sessions" {
-            load(&tx, "sessions", &actor.session_id).map_err(|e| {
+        if path == "/v1/sessions" {
+            if body.get("machine").and_then(Value::as_str) != Some(&actor.machine) {
+                return Err(Error::forbidden());
+            }
+            match load(&tx, "sessions", &actor.session_id) {
+                Ok(session) if session["machine"] != actor.machine => {
+                    return Err(Error::forbidden());
+                }
+                Ok(_) => {}
+                Err(e) if e.status == 404 => {}
+                Err(e) => return Err(e),
+            }
+        } else {
+            let session = load(&tx, "sessions", &actor.session_id).map_err(|e| {
                 if e.status == 404 {
                     Error::forbidden()
                 } else {
                     e
                 }
             })?;
+            if session["machine"] != actor.machine {
+                return Err(Error::forbidden());
+            }
         }
         let canonical = serde_json::to_string(&body)?;
         let cached=tx.query_row("SELECT method,path,body,status,response FROM idempotency WHERE session_id=?1 AND key=?2",params![actor.session_id,key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,u16>(3)?,r.get::<_,String>(4)?))).optional()?;
@@ -202,7 +227,7 @@ fn project_tasks(
 }
 fn read(
     db: &Connection,
-    actor: &Token,
+    actor: &Actor,
     path: &str,
     q: &[(String, String)],
     at: i64,

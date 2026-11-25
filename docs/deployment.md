@@ -1,89 +1,90 @@
 # Private deployment
 
-The tracked installers are [`deploy/install-client.py`](../deploy/install-client.py) for client machines and [`deploy/install.py`](../deploy/install.py) for the central Linux/systemd server. No deployment script needs to be recreated. The initial `sai-rog` server installation is active; see [current status](status.md) for the installed revision and verification.
+Agent Work runs as a systemd **user service**, like agent-memory. The tracked installers work from any checkout location; installed files do not depend on that checkout. Routine installation, updates, configuration and restarts need no sudo.
 
-## Client installation
-
-On a Linux/macOS laptop with Python 3.9+, run from a checkout:
+## Client laptop
 
 ```sh
 python3 deploy/install-client.py
+# After pulling a reviewed update:
+python3 deploy/install-client.py --update
 ```
 
-Run as your ordinary user, without sudo. No Rust, database, service or credential setup is required. The installer copies the standalone CLI to `~/.local/bin/agent-work`, copies the shared skill to `~/.local/share/agent-work/skill/agent-work`, and links it into `~/.agents/skills/agent-work` (Codex/DeepSeek) and `~/.claude/skills/agent-work` (Claude Code). Installed files work after the checkout is moved or removed. Add `~/.local/bin` to your shell PATH if it is absent; the installer prints the export command and does not edit shell startup files.
+Python 3.9+ is sufficient on Linux/macOS. The installer copies the standalone CLI to `~/.local/bin/agent-work`, installs one shared skill under `~/.local/share/agent-work/skill/agent-work`, and links it into `.agents/skills` for Codex/DeepSeek and `.claude/skills` for Claude Code. Add `~/.local/bin` to PATH if necessary. `--check-only` checks without writing. Updates preserve the machine config and refuse unrelated skill links.
 
-Optional `--check-only` checks destinations without creating files. Repeating an identical installation is safe. Different existing files or skill links are refused before installing anything; inspect them rather than forcing an overwrite. The installer leaves `~/.config/agent-work` and all existing credentials untouched.
-
-Connection setup is a separate operator step, suitable for SSH after installation: ensure the laptop can reach the private `sai-rog` endpoint, provision a unique session config for each active chat on the existing server, transfer only its assigned private config, register its actual provider/machine/chat metadata, and map its local checkout to the shared project. Follow [agent setup](agent-workflow.md); never copy a ROG chat's credentials to another chat. No office-laptop configuration has been performed yet.
+Configure the connection once per machine: privately transfer that machine's credential into mode-0600 `~/.config/agent-work/client.json`, inside a mode-0700 directory. Every chat uses this same config and registers/selects its own non-secret ownership ID. No new credential or server restart is needed for a new chat. Follow [agent setup](agent-workflow.md).
 
 ## Server layout
 
-| Item | Agent-work location |
+| Item | Location |
 | --- | --- |
-| Binary | `/usr/local/bin/agent-work-server` |
-| CLI / shared skill | `/usr/local/bin/agent-work` / `/usr/local/share/agent-work/skill/agent-work` |
-| Config | `/etc/agent-work/server.toml`, root:agent-work, mode 0640 |
-| Database | `/var/lib/agent-work/work.sqlite`, dedicated account, mode 0600 |
-| Unit | `/etc/systemd/system/agent-work.service` |
-| Listener / private proxy | Loopback `127.0.0.1:8790` / tailnet HTTPS `8791`, after collision check |
-| Per-chat client JSON | `CLIENT_HOME/.config/agent-work/sessions/NAME.json`, mode 0600 |
+| Server / client CLI | `~/.local/bin/agent-work-server` / `~/.local/bin/agent-work` |
+| Server / machine client config | `~/.config/agent-work/server.toml` / `client.json` |
+| Database | `~/.local/share/agent-work/work.sqlite` |
+| User unit | `~/.config/systemd/user/agent-work.service` |
+| Shared skill | `~/.local/share/agent-work/skill/agent-work` |
+| Backend / private HTTPS | `127.0.0.1:8790` / tailnet port `8791` |
 
-Keep agent-memory's state, user service, port, and credentials separate. All agent-work sessions have identical API permissions.
+Keep agent-memory's state, service, endpoint and credentials separate. Machine credentials authenticate machines; chat IDs distinguish cooperative ownership within each machine.
 
-## Prepare and install
+## Install a server
 
-Requires Linux/systemd, Python 3.9+, an authenticated Tailscale node with HTTPS available, and a normal local user for client configs. Rust/Cargo and a C compiler are needed to build from source. Review the source and current [verification status](status.md), then build the selected clean commit:
+Requires Linux/systemd, Python 3.9+, a running Tailscale node with HTTPS enabled, and permission to manage that node's Serve mappings. Build the selected clean source revision with Rust/Cargo and a C compiler:
 
 ```sh
 cargo build --release --locked
 git rev-parse HEAD
 sha256sum target/release/agent-work-server
-cp deploy/sessions.example.json "$HOME/agent-work-sessions.json"
+cp deploy/machines.example.json "$HOME/agent-work-machines.json"
 ```
 
-Edit that session file with the actual agents' provider and machine labels. Each item requires `name`, `provider`, and `machine`; optional `native_chat_id` records the real chat identifier as metadata. Use a distinct name for each active chat, then give that chat its generated `sessions/NAME.json` path through `AGENT_WORK_CONFIG` or task instructions. A session specification contains no generated tokens. Keep host-specific specifications and generated credentials outside tracked files.
-
-Run the tracked installer from the selected checkout, substituting the reviewed commit, built binary hash, ordinary username, and this node's Tailscale DNS URL. The backend port defaults to 8790; `--listen-port` changes it. The HTTPS port comes from `--url` and defaults to 443 when omitted.
+Edit the specification with one `{"name":"safe-file-name","machine":"ACTUAL_HOSTNAME"}` entry per machine, including the server. No chat ID belongs in credential specifications. Run as your ordinary user:
 
 ```sh
 python3 deploy/install.py --check-only \
-  --sessions-file "$HOME/agent-work-sessions.json" --client-user USERNAME \
+  --machines-file "$HOME/agent-work-machines.json" \
   --url https://NODE.TAILNET.ts.net:8791 \
-  --expected-commit REVIEWED_FULL_COMMIT_SHA --binary-sha256 BUILT_BINARY_SHA256 \
-  --install-skills
+  --expected-commit REVIEWED_FULL_COMMIT_SHA --binary-sha256 BUILT_BINARY_SHA256
 ```
 
-Preflight checks inputs, the clean source commit/binary, existing paths/account/service, the backend socket, the node's Tailscale DNS name, and existing Serve mappings. It creates no accounts, credentials, installation files or services. It can run without sudo when the operator can read Tailscale status.
+Remove `--check-only` to install. Preflight verifies source/binary, destination conflicts, Tailscale hostname and endpoint mapping. Installation generates one credential per machine, installs server/CLI/shared skill, initializes a database and starts the user service. It checks authenticated HTTPS, rejection without a token, restart and preservation of existing Tailscale mappings. A matching existing Agent Work endpoint is reused; conflicting endpoints are refused.
 
-For an authorized installation, run **the same command with `sudo python3` and remove `--check-only`**. The installer generates unique private credentials, installs the server/CLI/skill and hardened unit, initializes a fresh database, starts the service, adds only the new private endpoint, and checks authenticated HTTPS, missing-token rejection, preserved mappings, and service restart. It prints a report without tokens and records it in `/var/lib/agent-work/deployment.json`.
+The server's machine config is installed as `client.json`. Other machine configs are staged privately in `~/.config/agent-work/machines/NAME.json`; distribute each only to its intended machine over SSH. Credentials never belong in Git or chat messages. No project, ticket or chat is invented by the installer.
 
-`--install-skills` links the shared skill into the specified user's `.agents/skills/agent-work` (Codex and DeepSeek Harness) and `.claude/skills/agent-work` (Claude Code). It does not register chats, create projects/tickets, or map repositories; each agent follows [agent setup](agent-workflow.md) using its own config. Distribute only each session's own JSON to remote clients, privately.
+For later code updates, build the reviewed revision and run `deploy/install.py --update` with the same source/binary verification arguments and endpoint. Existing database and machine credentials are reused. Never regenerate credentials merely to update code.
 
-This is a **fresh-install command**, reusable on new machines. It refuses existing installations, accounts, databases, credentials, and skill links. To restart an existing installation, use `sudo systemctl restart agent-work`; do not regenerate credentials or run `init` again. After a partial failure, inspect the reported state and finish or repair it explicitly; do not delete an existing store to force a rerun. In-place upgrades and schema migration are not automated. Minimal schema version 2 rejects old/unknown stores without changing them.
+## Replace the earlier system service
 
-The unit limits ordinary persistent writes to its state directory and grants no capabilities. [systemd reference](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html).
-
-## Private access and restart
-
-The installer configures a free dedicated endpoint and retains existing mappings. Serve exposes the loopback service privately within the tailnet, and background mode persists until disabled. [Tailscale Serve reference](https://tailscale.com/docs/reference/tailscale-cli/serve).
+This one-time step needs sudo because the earlier installation put files under `/usr/local`, `/etc` and `/var/lib`. Run from the reviewed clean checkout:
 
 ```sh
+sudo python3 deploy/move-to-user-service.py \
+  --client-user USERNAME --expected-commit REVIEWED_FULL_COMMIT_SHA
+```
+
+The script verifies the known old installation, stops it, copies the board using SQLite's backup API, and checks schema, integrity and data fingerprints before removing the old system service and its installed files. Existing board rows remain; old per-chat credentials are not reused. It leaves Tailscale mappings untouched. A failed database copy restarts the old service instead of deleting it.
+
+Then run the ordinary-user server installation command above **without sudo**, adding `--use-existing-database`. This adopts the copied database and creates new machine credentials. After successful startup, remove obsolete per-chat client credential files and replace each laptop's old config with its one new machine config. Update the laptop CLI/skill with `install-client.py --update`. Remove shared shell settings that select a global chat ID; each chat selects its own ID.
+
+The service is unavailable between cleanup and user-service startup. Do not run `init` against the copied database or delete it to force installation. Check [current status](status.md) for what has actually been deployed.
+
+## Operate and back up
+
+```sh
+systemctl --user status agent-work
+systemctl --user restart agent-work
+journalctl --user -u agent-work -n 50 --no-pager
 tailscale serve status --json
 ```
 
-Confirm tailnet policy permits only intended clients. Verify registration/context from another machine, loopback binding, and unchanged existing services. Do not use Funnel or public listeners. Remove only this endpoint with `sudo tailscale serve --https=8791 off`; never reset other mappings.
+The unit follows the same user-session lifecycle as agent-memory. New chats need no service change. Adding or revoking a machine credential requires updating the server config and restarting; revocation does not release tickets.
 
-Restart: `sudo systemctl restart agent-work`, inspect status/journal, then read context/events. Ownership persists through restart; stale is derived from last owner activity, without automatic release. Fetch live state before continuing work.
+Serve exposes the loopback backend privately within the tailnet. Preserve agent-memory's HTTPS 8787 mapping. Do not use Funnel or reset other mappings. [Tailscale Serve reference](https://tailscale.com/docs/reference/tailscale-cli/serve).
 
-New chats need unique config token/session entries and a validated service restart. Removing a credential revokes access after restart; it does not release owned work. Another session may explicitly take over only once the task is stale, with a reason/revision.
-
-## Snapshot and restore
-
-Use SQLite's backup API for a consistent snapshot; never copy only a live main database while committed pages may be in a journal/WAL. The following uses a new private output path and refuses overwrite:
+For snapshots use SQLite's backup API, with a new private output path:
 
 ```sh
-sudo install -d -o root -g root -m 0700 /var/backups/agent-work
-sudo python3 - /var/lib/agent-work/work.sqlite /var/backups/agent-work/UNIQUE.sqlite <<'PY'
+python3 - "$HOME/.local/share/agent-work/work.sqlite" /PRIVATE/UNIQUE.sqlite <<'PY'
 import os, sqlite3, sys
 from pathlib import Path
 source, output = map(Path, sys.argv[1:])
@@ -96,6 +97,4 @@ print('Snapshot completed and checked')
 PY
 ```
 
-Keep a checked snapshot, matching binary/schema revision, and separately protected config. A failed partial snapshot is unusable.
-
-For restore: stop agent-work, preserve the current database and all sidecars offline, then restore a checked snapshot into an empty location with correct ownership. Start a compatible binary, check context/history, and reconcile external work: a snapshot loses later events and may restore previous ownership. Do not overwrite an open database or clear an unknown owner's work. The deployed database's snapshot/restore drill remains pending; follow the operational evidence in status.
+Keep matching binaries/configs with protected backups. To restore, stop the user service, preserve the current database and all sidecars offline, restore a checked snapshot into an empty location, and start a compatible binary. Inspect context/history before continuing: a snapshot loses later events and can restore older ownership. Never overwrite an open database.

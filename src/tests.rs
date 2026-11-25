@@ -27,7 +27,7 @@ fn config(path: PathBuf) -> Config {
             .map(|id| Token {
                 name: id.into(),
                 sha256: format!("{:x}", Sha256::digest(id.as_bytes())),
-                session_id: id.into(),
+                machine: id.into(),
             })
             .collect(),
     }
@@ -44,6 +44,7 @@ async fn request(
         .method(method)
         .uri(path)
         .header("authorization", format!("Bearer {actor}"))
+        .header("x-agent-session", actor)
         .header("content-type", "application/json");
     if let Some(key) = key {
         req = req.header("idempotency-key", key);
@@ -698,7 +699,7 @@ fn schema_versions_config_and_stale_boundary() {
     c.listen = "0.0.0.0:8790".parse().unwrap();
     assert!(c.validate().is_err());
     let token = format!(
-        "name='x'\nsha256='{}'\nsession_id='x'\ncoordinator=true",
+        "name='x'\nsha256='{}'\nmachine='x'\ncoordinator=true",
         "a".repeat(64)
     );
     assert!(toml::from_str::<Token>(&token).is_err());

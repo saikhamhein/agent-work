@@ -9,11 +9,13 @@ Use the installed `agent-work` CLI to share ownership with other active agents. 
 
 ## Select this chat's identity
 
-Use the private session config assigned to this chat, always with `--config PATH`. Use `AGENT_WORK_CONFIG` when set, or the config path supplied by the operator. The same config format and commands work for all three agents.
+Authentication is configured once per machine in `~/.config/agent-work/client.json` (mode 0600). All chats on this machine use that machine credential. Use `--config PATH` if the operator supplied another path, including `AGENT_WORK_CONFIG` when set. The file contains URL, token and machine; session IDs stay outside it.
 
-Never borrow another chat's config or silently use a shared default identity. If no config has been provisioned, report that setup is required; the skill cannot create credentials. Keep tokens out of prompts, logs, Git, and shell arguments.
+If this machine has no config, report that machine setup is required. Starting another chat does not require another credential or server restart. Keep tokens out of prompts, logs, Git, and shell arguments.
 
-Register once with `session register --provider PROVIDER`, using `codex`, `claude`, or `deepseek` as appropriate. Add `--native-chat-id CHAT_ID` when the actual ID is known. Each active chat uses a different credential-bound session; all sessions have equal permissions.
+Register this chat with `session register --provider PROVIDER`, using `codex`, `claude`, or `deepseek`. Add `--native-chat-id CHAT_ID` with the actual ID when known. Without a selected session, the CLI derives a stable UUID from machine/provider/chat ID, or generates a fresh UUID when no native ID is available. Retain the returned `id` and pass `--session-id ID` on subsequent commands. This is a non-secret ownership label, separate from authentication. Resume with the same ID; never use another chat's ownership ID. All sessions have equal permissions.
+
+`AGENT_WORK_SESSION_ID` is an optional selection for this chat's process. Do not put one chat's selection in a shared shell startup file. After context replacement, use the retained ID or register again with the same provider/native ID; a chat without a native ID must retain its generated ID.
 
 ## Check, claim, and update
 
@@ -26,15 +28,17 @@ Register once with `session register --provider PROVIDER`, using `codex`, `claud
 Use `--json` for machine-readable responses and `--file PATH` or `--file -` for longer JSON inputs. Use `agent-work ACTION --help` for exact flags. Example, with this chat's config:
 
 ```sh
-agent-work --config SESSION_CONFIG context
-agent-work --config SESSION_CONFIG task create --title 'Fix reconnect handling' --paths src/reconnect
-agent-work --config SESSION_CONFIG claim TASK_ID
-agent-work --config SESSION_CONFIG checkpoint TASK_ID --summary 'Reconnect fix implemented; checking outage recovery'
-agent-work --config SESSION_CONFIG complete TASK_ID --summary 'Reconnect fix and outage checks complete'
+agent-work --json session register --provider codex --native-chat-id ACTUAL_CHAT_ID
+# Use the returned id as CHAT_SESSION_ID below.
+agent-work --session-id CHAT_SESSION_ID context
+agent-work --session-id CHAT_SESSION_ID task create --title 'Fix reconnect handling' --paths src/reconnect
+agent-work --session-id CHAT_SESSION_ID claim TASK_ID
+agent-work --session-id CHAT_SESSION_ID checkpoint TASK_ID --summary 'Reconnect fix implemented; checking outage recovery'
+agent-work --session-id CHAT_SESSION_ID complete TASK_ID --summary 'Reconnect fix and outage checks complete'
 ```
 
 ## Stale work and failures
 
 After 30 minutes without owner activity, a working ticket is marked stale but stays owned and continues holding its paths. Staleness is not permission to edit. The returning owner can checkpoint if still owner. A different session continuing stale work must inspect the existing workspace/progress and explicitly `takeover TASK_ID --expected-revision REV --reason TEXT`. Never take over automatically. After a conflict, reread state rather than overriding it.
 
-If a request loses its response, inspect current context, then retry only the original action/body/revision/idempotency key reported in the error. An old replayed response is not current ownership. On service failure, report the inability to verify ownership and stop board-dependent edits; never create a competing local queue.
+If a request loses its response, inspect current context, then retry only the original session ID/action/body/revision/idempotency key reported in the error. An old replayed response is not current ownership. On service failure, report the inability to verify ownership and stop board-dependent edits; never create a competing local queue.

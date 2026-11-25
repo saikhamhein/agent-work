@@ -6,7 +6,7 @@ An independently active agent checks a shared project board, records its work, a
 
 ## Product
 
-1. Register a unique credential-bound session with provider, machine, and optional chat ID.
+1. Authenticate each machine once; register separate chat/session ownership IDs with provider, the authenticated machine, and optional native chat ID. New chats reuse the machine credential without server configuration changes or restart.
 2. Map each local checkout/worktree root explicitly to a stable project ID.
 3. Read project context/status and recent events before work or after interruption.
 4. Create a ticket freely with title, description, declared repository-relative paths, and optional workspace text.
@@ -21,7 +21,7 @@ All registered sessions are equal. Tickets have only `open`, `working`, and `don
 
 - Separate Rust/Axum/SQLite HTTP service; lightweight Python standard-library CLI; one authoritative database and no local fallback queue.
 - Private deployment with a loopback listener, separate from agent-memory's state/configuration/credentials.
-- Versioned HTTP API, bearer authentication bound to session identity, atomic mutations, revisions, persisted idempotency, and append-only events.
+- Versioned HTTP API, bearer authentication bound to machine identity, separate non-secret chat ownership IDs, atomic mutations, revisions, persisted idempotency, and append-only events.
 - Project-scoped path normalization and component-boundary overlap checks; no file/directory modes.
 - CLI: `project`, `session`, `task create`, `context`, `status`, `claim`, `checkpoint`, `release`, `complete`, `takeover`, `events`; readable output, `--json`, and files/stdin for long input.
 - Fresh minimal schema uses SQLite user_version 2. Explicit initialization; opening absent/old/unknown databases fails without mutation. No migration or deployed database is required.
@@ -31,7 +31,7 @@ The service coordinates declared work cooperatively. It cannot prevent direct fi
 ## Acceptance
 
 - Simultaneous claims produce one owner; overlapping paths fail atomically, disjoint paths proceed concurrently.
-- Owner-only writes, revision conflicts, idempotent retries, and separate credential-bound identities are enforced.
+- Owner-only writes, revision conflicts, idempotent retries, and separate chat ownership identities are enforced. Machine credentials cannot select sessions registered to another machine; the machine is the authentication trust boundary.
 - Reads do not refresh ownership. Stale work remains held; takeover requires another actor, stale state, reason, and expected revision.
 - A stale original owner may checkpoint normally before takeover; superseded owners cannot update afterward.
 - Restart preserves tickets, owners, progress/blockers, history, and retry responses; outages fail explicitly.

@@ -109,12 +109,33 @@ async fn run(app: App, request: Request) -> crate::Result<(u16, Value)> {
     if !app.valid {
         return Err(Error::internal());
     }
-    let actor = crate::auth::authenticate(&app.config, &request)?;
+    let machine = crate::auth::authenticate(&app.config, &request)?.machine;
     let method = request.method().as_str().to_owned();
     let path = request.uri().path().to_owned();
     if !supported(&method, &path) {
         return Err(Error::not_found());
     }
+    let session_id = if method == "GET" && path == "/v1/health" {
+        String::new()
+    } else {
+        let values = request.headers().get_all("x-agent-session");
+        if values.iter().count() != 1 {
+            return Err(Error::invalid(
+                "One X-Agent-Session ownership ID is required",
+            ));
+        }
+        values
+            .iter()
+            .next()
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.trim().is_empty() && v.len() <= 256)
+            .ok_or_else(|| Error::invalid("Invalid X-Agent-Session ownership ID"))?
+            .to_owned()
+    };
+    let actor = crate::auth::Actor {
+        machine,
+        session_id,
+    };
     let mut query = Vec::new();
     for pair in request
         .uri()

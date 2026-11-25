@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -30,6 +31,10 @@ CONTEXT = {'project': PROJECT, 'session': SESSION, 'tasks': [TASK], 'sessions': 
 
 class ClientTests(unittest.TestCase):
     def setUp(self):
+        environment = mock.patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ['AGENT_WORK_SESSION_ID'] = 'session'
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.calls = []
@@ -67,7 +72,7 @@ class ClientTests(unittest.TestCase):
         self.addCleanup(self.close_server)
         self.config = Path(self.tmp.name) / 'config.json'
         self.settings = {'url': f'http://127.0.0.1:{self.server.server_port}',
-                         'token': 'private-test-token', 'session_id': 'session', 'machine': 'machine'}
+                         'token': 'private-test-token', 'machine': 'machine'}
         self.write_config()
 
     def close_server(self):
@@ -114,6 +119,136 @@ class ClientTests(unittest.TestCase):
             self.assertEqual((code, data['error']['code']), (1, 'invalid_request'))
         self.assertEqual(self.calls, [])
 
+    def test_session_flag_works_at_every_global_position(self):
+        for argv in (['--session-id', 'chosen', 'session', 'show'],
+                     ['session', '--session-id', 'chosen', 'show'],
+                     ['session', 'show', '--session-id', 'chosen']):
+            with self.subTest(argv=argv):
+                args = client.parser().parse_args(argv)
+                self.assertEqual(args.session_id, 'chosen')
+        os.environ['AGENT_WORK_SESSION_ID'] = 'environment'
+        self.assertEqual(client.API(self.config).session_id, 'environment')
+        self.assertEqual(client.API(self.config, 'explicit').session_id, 'explicit')
+
+    def test_missing_session_requires_explicit_selection_except_health(self):
+        os.environ.pop('AGENT_WORK_SESSION_ID')
+        original = self.config.read_bytes()
+        for argv in (['context'], ['project', 'list'], ['claim', 'task']):
+            code, result, _ = self.invoke(*argv)
+            self.assertEqual((code, result['error']['code']), (1, 'session_required'))
+            for instruction in ('session register', '--session-id', 'AGENT_WORK_SESSION_ID'):
+                self.assertIn(instruction, result['error']['message'])
+        self.assertEqual(self.calls, [])
+        api = client.API(self.config)
+        self.handler = lambda m, p, b: (200, {'status': 'ok', 'api_version': 1}) if p == '/v1/health' else None
+        self.assertEqual(api.call('GET', '/health')['status'], 'ok')
+        self.assertNotIn('X-Agent-Session', self.calls[-1][3])
+        self.assertEqual(self.calls[-1][3]['Authorization'], 'Bearer private-test-token')
+        self.assertEqual(self.config.read_bytes(), original)
+
+    def test_old_session_credential_config_is_rejected(self):
+        self.settings['session_id'] = 'old-bound-id'
+        self.write_config()
+        code, result, _ = self.invoke('context', '--session-id', 'explicit')
+        self.assertEqual((code, result['error']['code']), (1, 'configuration_error'))
+        self.assertEqual(self.calls, [])
+
+    def test_invalid_session_selection_never_sends_a_request(self):
+        for value in ('', 'two words', 'session\nInjected: value', '\x00', 'nonascii-é'):
+            with self.subTest(value=value):
+                code, result, _ = self.invoke('context', '--session-id', value)
+                self.assertEqual((code, result['error']['code']), (1, 'invalid_request'))
+        os.environ['AGENT_WORK_SESSION_ID'] = ''
+        code, result, _ = self.invoke('context')
+        self.assertEqual((code, result['error']['code']), (1, 'invalid_request'))
+        self.assertEqual(self.calls, [])
+
+    def test_one_machine_config_registers_and_selects_multiple_chat_sessions(self):
+        os.environ.pop('AGENT_WORK_SESSION_ID')
+        original = self.config.read_bytes()
+        registered = {}
+
+        def sessions(method, path, body):
+            selected = self.calls[-1][3]['X-Agent-Session']
+            if method == 'POST' and path == '/v1/sessions':
+                registered[selected] = dict(SESSION, id=selected, **body)
+                return 201, registered[selected]
+            if path == '/v1/sessions/me':
+                return 200, registered[selected]
+
+        self.handler = sessions
+        ids = []
+        for provider, chat in (('codex', 'chat-a'), ('codex', 'chat-b'), ('codex', 'chat-a'), ('claude', 'chat-a')):
+            code, result, _ = self.invoke('session', 'register', '--provider', provider, '--native-chat-id', chat)
+            self.assertEqual(code, 0, result)
+            self.assertEqual(uuid.UUID(result['id']).version, 5)
+            ids.append(result['id'])
+        self.assertEqual(ids[0], ids[2])
+        self.assertNotEqual(ids[0], ids[1])
+        self.assertNotEqual(ids[0], ids[3])
+        for selected in ids[:2]:
+            code, result, _ = self.invoke('session', 'show', '--session-id', selected)
+            self.assertEqual((code, result['id'], result['machine']), (0, selected, 'machine'))
+            self.assertEqual(self.calls[-1][3]['X-Agent-Session'], selected)
+        self.assertEqual({c[3]['Authorization'] for c in self.calls}, {'Bearer private-test-token'})
+        self.assertEqual(len(registered), 3)
+        self.assertEqual(self.config.read_bytes(), original)
+        self.assertEqual(sorted(p.name for p in Path(self.tmp.name).iterdir()), ['config.json'])
+
+    def test_registration_without_native_chat_generates_fresh_uuid4(self):
+        os.environ.pop('AGENT_WORK_SESSION_ID')
+        original = self.config.read_bytes()
+        self.handler = lambda m, p, b: (201, dict(SESSION, id=self.calls[-1][3]['X-Agent-Session'], **b)) if p == '/v1/sessions' else None
+        ids = []
+        for _ in range(2):
+            code, result, _ = self.invoke('session', 'register', '--provider', 'codex')
+            self.assertEqual(code, 0, result)
+            self.assertEqual(uuid.UUID(result['id']).version, 4)
+            ids.append(result['id'])
+            self.assertEqual(self.calls[-1][2], {'provider': 'codex', 'machine': 'machine', 'native_chat_id': None})
+        self.assertNotEqual(*ids)
+        self.assertEqual(self.config.read_bytes(), original)
+
+    def test_registration_selection_precedes_generation_and_verifies_machine(self):
+        self.handler = lambda m, p, b: (201, dict(SESSION, id=self.calls[-1][3]['X-Agent-Session'], **b)) if p == '/v1/sessions' else None
+        os.environ['AGENT_WORK_SESSION_ID'] = 'environment'
+        code, result, _ = self.invoke('session', 'register', '--provider', 'codex', '--native-chat-id', 'known')
+        self.assertEqual((code, result['id']), (0, 'environment'))
+        code, result, _ = self.invoke('session', 'register', '--provider', 'codex', '--native-chat-id', 'known', '--session-id', 'explicit')
+        self.assertEqual((code, result['id']), (0, 'explicit'))
+        self.handler = lambda m, p, b: (201, dict(SESSION, id='explicit', machine='wrong-machine')) if p == '/v1/sessions' else None
+        code, result, _ = self.invoke('session', 'register', '--provider', 'codex', '--session-id', 'explicit')
+        self.assertEqual((code, result['error']['code']), (1, 'identity_mismatch'))
+
+    def test_lost_registration_response_replays_generated_session_and_key(self):
+        os.environ.pop('AGENT_WORK_SESSION_ID')
+        state = {'request': None, 'session': None, 'events': 0}
+
+        def register(method, path, body):
+            if path == '/v1/sessions':
+                headers = self.calls[-1][3]
+                request = (method, path, copy.deepcopy(body), headers['X-Agent-Session'], headers['Idempotency-Key'])
+                if state['request'] is None:
+                    state['request'] = request
+                    state['session'] = dict(SESSION, id=headers['X-Agent-Session'], **body)
+                    state['events'] += 1
+                    return None, None
+                if request != state['request']:
+                    return 409, {'error': {'code': 'idempotency_conflict', 'message': 'Changed', 'details': {}}}
+                return 201, state['session']
+
+        self.handler = register
+        original = self.config.read_bytes()
+        code, result, _ = self.invoke('session', 'register', '--provider', 'codex')
+        self.assertEqual((code, result['error']['code']), (1, 'service_unavailable'))
+        details = result['error']['details']
+        selected = details['request']['session_id']
+        self.assertEqual(uuid.UUID(selected).version, 4)
+        code, result, _ = self.invoke('session', 'register', '--session-id', selected,
+            '--file', '-', '--idempotency-key', details['idempotency_key'], stdin=json.dumps(details['request']['body']))
+        self.assertEqual((code, result['id'], state['events']), (0, selected, 1))
+        self.assertEqual(self.config.read_bytes(), original)
+
     def test_removed_commands_and_flags_are_rejected(self):
         for command in ('plan', 'approve', 'ready', 'review', 'integrate', 'dependencies', 'renew',
                         'block', 'unblock', 'handoff', 'comment', 'submit', 'recover', 'cancel', 'run'):
@@ -141,6 +276,7 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual((code, err), (0, ''))
                 self.assertEqual(self.calls[-1][:2], ('GET', path))
                 self.assertEqual(self.calls[-1][3]['Authorization'], 'Bearer private-test-token')
+                self.assertEqual(self.calls[-1][3]['X-Agent-Session'], 'session')
         self.assertFalse(any(c[0] == 'POST' for c in self.calls))
 
     def test_retained_mutation_routes_and_request_shapes(self):
@@ -165,6 +301,7 @@ class ClientTests(unittest.TestCase):
                     expected['machine'] = 'machine'
                 self.assertEqual(actual_body, expected)
                 self.assertEqual(headers['Idempotency-Key'], 'fixed-key')
+                self.assertEqual(headers['X-Agent-Session'], 'session')
                 self.assertNotIn('session_id', actual_body)
 
     def test_task_create_requires_only_title_and_paths_flags_are_arrays(self):
@@ -238,9 +375,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(client.checkout_root(self.tmp.name), self.tmp.name)
 
     def test_identity_and_mapping_machine_checks_prevent_writes(self):
-        self.settings['session_id'] = 'different'
-        self.write_config()
-        code, result, _ = self.invoke('claim', 'task')
+        code, result, _ = self.invoke('--session-id', 'different', 'claim', 'task')
         self.assertEqual((code, result['error']['code']), (1, 'identity_mismatch'))
         self.assertEqual(len(self.calls), 1)
         code, result, _ = self.invoke('project', 'map', '--project', 'project', '--file', '-', stdin='{"machine":"other"}')
@@ -251,9 +386,7 @@ class ClientTests(unittest.TestCase):
         code, result, _ = self.invoke('session', 'register', '--provider', 'codex')
         self.assertEqual(code, 0)
         self.assertEqual(self.calls[-1][2], {'provider': 'codex', 'machine': 'machine', 'native_chat_id': None})
-        self.settings['session_id'] = 'other'
-        self.write_config()
-        code, result, _ = self.invoke('session', 'register', '--provider', 'codex')
+        code, result, _ = self.invoke('--session-id', 'other', 'session', 'register', '--provider', 'codex')
         self.assertEqual((code, result['error']['code']), (1, 'identity_mismatch'))
 
     def test_conflicts_preserve_details_without_automatic_retry_or_takeover(self):
@@ -312,7 +445,7 @@ class ClientTests(unittest.TestCase):
             if method == 'GET' and path == '/v1/tasks/task':
                 return 200, dict(TASK, revision=state['revision'])
             if method == 'POST':
-                request = (method, path, copy.deepcopy(body), self.calls[-1][3]['Idempotency-Key'])
+                request = (method, path, copy.deepcopy(body), self.calls[-1][3]['Idempotency-Key'], self.calls[-1][3]['X-Agent-Session'])
                 if state['saved'] is None:
                     state['request'] = request
                     state['revision'] += 1
@@ -328,10 +461,10 @@ class ClientTests(unittest.TestCase):
         details = error['error']['details']
         self.assertEqual((code, error['error']['code']), (1, 'service_unavailable'))
         self.assertEqual(details['request'], {'method': 'POST', 'path': '/v1/tasks/task/checkpoint',
-            'body': {'summary': 'Progress', 'expected_revision': 7}})
+            'session_id': 'session', 'body': {'summary': 'Progress', 'expected_revision': 7}})
         self.assertNotIn(self.settings['token'], json.dumps(error))
         reads = sum(c[1] == '/v1/tasks/task' for c in self.calls)
-        code, result, _ = self.invoke('checkpoint', 'task', '--file', '-', '--idempotency-key',
+        code, result, _ = self.invoke('checkpoint', 'task', '--session-id', details['request']['session_id'], '--file', '-', '--idempotency-key',
             details['idempotency_key'], stdin=json.dumps(details['request']['body']))
         self.assertEqual((code, result['revision'], state['revision'], state['events']), (0, 8, 8, 1))
         self.assertEqual(sum(c[1] == '/v1/tasks/task' for c in self.calls), reads)

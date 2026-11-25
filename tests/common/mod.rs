@@ -41,12 +41,26 @@ pub async fn raw(
     body: &str,
     key: Option<&str>,
 ) -> (u16, Value) {
+    raw_as(app, actor, actor, method, path, body, key).await
+}
+pub async fn raw_as(
+    app: &Router,
+    credential: Option<&str>,
+    session: Option<&str>,
+    method: &str,
+    path: &str,
+    body: &str,
+    key: Option<&str>,
+) -> (u16, Value) {
     let mut request = Request::builder()
         .method(method)
         .uri(path)
         .header("Content-Type", "application/json");
-    if let Some(actor) = actor {
-        request = request.header("Authorization", format!("Bearer {actor}"));
+    if let Some(credential) = credential {
+        request = request.header("Authorization", format!("Bearer {credential}"));
+    }
+    if let Some(session) = session {
+        request = request.header("X-Agent-Session", session);
     }
     if let Some(key) = key {
         request = request.header("Idempotency-Key", key);
@@ -106,7 +120,7 @@ impl Fixture {
                 .map(|actor| Token {
                     name: actor.to_string(),
                     sha256: format!("{:x}", Sha256::digest(actor.as_bytes())),
-                    session_id: actor.to_string(),
+                    machine: actor.to_string(),
                 })
                 .collect(),
         };

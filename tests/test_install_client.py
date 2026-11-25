@@ -66,6 +66,21 @@ class ClientInstallation(unittest.TestCase):
         self.assertFalse((self.user_directory / '.local/share').exists())
         self.assertFalse((self.user_directory / '.agents').exists())
 
+    def test_explicit_update_replaces_code_atomically_and_keeps_machine_credentials(self):
+        executable, shared = INSTALLER.install_client(self.user_directory)
+        private = self.user_directory / '.config/agent-work/client.json'
+        private.parent.mkdir(parents=True)
+        private.write_bytes(b'machine-credential-sentinel')
+        private.chmod(0o600)
+        executable.write_bytes(b'old-client')
+        (shared / 'SKILL.md').write_bytes(b'old-skill')
+        INSTALLER.install_client(self.user_directory, update=True)
+        self.assertEqual(executable.read_bytes(), (ROOT / 'client/agent_work.py').read_bytes())
+        self.assertEqual((shared / 'SKILL.md').read_bytes(), (ROOT / 'skill/agent-work/SKILL.md').read_bytes())
+        self.assertEqual(private.read_bytes(), b'machine-credential-sentinel')
+        self.assertEqual(private.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(list(executable.parent.glob('.agent-work-update-*')))
+
     def test_conflicting_dangling_skill_link_fails_before_any_client_is_installed(self):
         link = self.user_directory / '.claude/skills/agent-work'
         link.parent.mkdir(parents=True)

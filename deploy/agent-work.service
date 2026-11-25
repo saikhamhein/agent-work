@@ -4,29 +4,13 @@ After=network.target
 
 [Service]
 Type=simple
-User=agent-work
-Group=agent-work
-ExecStartPre=/usr/local/bin/agent-work-server check --config /etc/agent-work/server.toml
-ExecStart=/usr/local/bin/agent-work-server serve --config /etc/agent-work/server.toml
+ExecStartPre=%h/.local/bin/agent-work-server check --config %h/.config/agent-work/server.toml
+ExecStart=%h/.local/bin/agent-work-server serve --config %h/.config/agent-work/server.toml
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=30
 UMask=0077
-StateDirectory=agent-work
-StateDirectoryMode=0700
 NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-PrivateDevices=yes
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-RestrictSUIDSGID=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-CapabilityBoundingSet=
-AmbientCapabilities=
-ReadOnlyPaths=/etc/agent-work
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

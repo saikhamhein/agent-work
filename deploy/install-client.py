@@ -7,11 +7,12 @@ import argparse
 import os
 from pathlib import Path
 import sys
+import tempfile
 
 SOURCE = Path(__file__).resolve().parents[1]
 
 
-def install_client(user_directory, check_only=False):
+def install_client(user_directory, check_only=False, update=False):
     user_directory = user_directory.resolve()
     shared = user_directory / '.local/share/agent-work/skill/agent-work'
     executable = user_directory / '.local/bin/agent-work'
@@ -31,7 +32,7 @@ def install_client(user_directory, check_only=False):
         if not path.exists() and not path.is_symlink():
             continue
         if path in files:
-            if path.is_symlink() or not path.is_file() or path.read_bytes() != files[path][0]:
+            if path.is_symlink() or not path.is_file() or (not update and path.read_bytes() != files[path][0]):
                 raise ValueError(f'Refusing to replace existing content: {path}')
         elif not path.is_symlink() or path.resolve() != shared.resolve():
             raise ValueError(f'Refusing to replace existing skill: {path}')
@@ -44,6 +45,16 @@ def install_client(user_directory, check_only=False):
             descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
             with os.fdopen(descriptor, 'wb') as handle:
                 handle.write(contents)
+        elif path.read_bytes() != contents:
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.agent-work-update-', delete=False) as handle:
+                temporary = Path(handle.name)
+                try:
+                    handle.write(contents)
+                    handle.flush()
+                    temporary.chmod(mode)
+                    os.replace(temporary, path)
+                finally:
+                    temporary.unlink(missing_ok=True)
         path.chmod(mode)
     for link in links:
         link.parent.mkdir(parents=True, exist_ok=True)
@@ -55,18 +66,19 @@ def install_client(user_directory, check_only=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check-only', action='store_true', help='Check inputs and destinations without installing')
+    parser.add_argument('--update', action='store_true', help='Replace installed CLI/skill files; leave machine configuration untouched')
     args = parser.parse_args()
     if sys.version_info < (3, 9) or sys.platform not in ('linux', 'darwin'):
         parser.error('Requires Python 3.9+ on Linux or macOS')
     if os.geteuid() == 0 and not args.check_only:
         parser.error('Run as your ordinary user without sudo')
-    executable, shared = install_client(Path.home(), args.check_only)
+    executable, shared = install_client(Path.home(), args.check_only, args.update)
     if args.check_only:
         print('Client preflight passed. No files were installed.')
         return
     print(f'Installed CLI: {executable}')
     print(f'Installed shared Claude Code, Codex and DeepSeek Harness skill: {shared}')
-    print('Server connection and per-chat credentials will be configured separately.')
+    print('Configure this machine once in ~/.config/agent-work/client.json; chats register their own ownership IDs.')
     if str(executable.parent) not in os.environ.get('PATH', '').split(os.pathsep):
         print('Add the CLI to your shell PATH: export PATH="$HOME/.local/bin:$PATH"')
 

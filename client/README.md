@@ -18,27 +18,37 @@ supplied by the service operator:
 ```json
 {
   "url": "http://127.0.0.1:8790",
-  "token": "<agent-work secret>",
-  "session_id": "<credential-bound session UUID>",
+  "token": "<agent-work machine secret>",
   "machine": "<registered machine>",
   "project_id": "<optional stable project ID>"
 }
 ```
 
 Select another config with `--config PATH`. The client refuses public config
-permissions and unknown config fields. It checks session_id/machine against
-the credential-bound session, disables redirects/environment proxies, and
+permissions and unknown config fields, including `session_id`. One machine
+credential supports multiple chats; session IDs are non-secret selections, kept
+outside the credential config. The CLI checks the selected session and machine,
+disables redirects/environment proxies, and
 redacts the configured bearer secret from its own output. Use a trusted private
 or HTTPS service address. Config and credentials are separate from agent-memory;
 the CLI never changes them or stores a local task queue.
 
 ```sh
 agent-work session register --provider codex --native-chat-id '<chat-id>'
+export AGENT_WORK_SESSION_ID='<id returned by registration>'
 agent-work project create --name example
 agent-work --project '<project-id>' project map --path /absolute/checkout
 agent-work project resolve --path /absolute/checkout
 agent-work context
 ```
+
+Select this chat with global `--session-id ID`, or `AGENT_WORK_SESSION_ID` when
+the flag is absent. Every board request sends that selection in `X-Agent-Session`.
+Other than registration, commands require a selection. With no selection,
+registration derives a stable UUID5 from machine/provider/native chat ID when
+the native ID is supplied; otherwise it generates a new UUID4. Registration
+returns the selected/generated ID. Use that ID on subsequent commands. The CLI
+does not rewrite the shared machine config or create per-chat credentials.
 
 `--project ID` overrides the optional config default. Without either, resolve
 the current checkout root through the server's explicit machine/path mapping.
@@ -77,7 +87,7 @@ takeover succeeds. Direct filesystem operations remain cooperative.
 Commands: `project create/list/show/map/resolve`, `session register/show`,
 `task create`, `context`, `status`, `events`, `claim`, `checkpoint`, `release`,
 `complete`, `takeover`. Use command `--help` for flags. Global `--config`,
-`--project`, and `--json` work before or after command names. Text context/status
+`--project`, `--session-id`, and `--json` work before or after command names. Text context/status
 shows owner provider/machine/chat, paths, workspace, progress, blocker, last-seen,
 stale state, and event cursor. JSON mode returns API objects; filtered status
 returns the task list, while `status --task` returns one Task.
@@ -94,20 +104,23 @@ printf '%s\n' '{"summary":"Board available; continuing","blocker":null}' | agent
 Omitted blocker/workspace fields preserve their existing values at checkpoint.
 Creation inputs have no revision. Other mutations fetch the current revision
 unless `--expected-revision N` or the JSON field pins it. A revision conflict
-fails without retrying. Actor identity always comes from the credential.
+fails without retrying. The bearer authenticates the machine; the selected
+session identifies the chat owning its work.
 
 Each POST gets a fresh UUID idempotency key unless `--idempotency-key KEY` is
 supplied. No transport retry happens automatically. An ambiguous lost/invalid
 response reports `error.details.idempotency_key` and `error.details.request`
-with the original method, versioned path, and JSON body, including the fetched
-revision. Auth headers/config are excluded; nothing is automatically saved.
+with the original method, versioned path, non-secret `session_id`, and JSON body,
+including the fetched revision. The bearer/config are excluded; nothing is
+automatically saved. Keep the reported session selected for the retry, including
+when retrying registration after a lost response.
 
 Inspect context, then use the original body/revision/key for a deliberate retry.
 For example, if the checkpoint snapshot reports body
 `{"summary":"Progress","expected_revision":7}` and key `original-key`:
 
 ```sh
-agent-work checkpoint '<task-id>' --summary Progress --expected-revision 7 --idempotency-key original-key
+agent-work --session-id '<reported-session-id>' checkpoint '<task-id>' --summary Progress --expected-revision 7 --idempotency-key original-key
 ```
 
 Even if current revision is 8, replay revision 7. An exact replay returns the

@@ -1,10 +1,10 @@
-use crate::{Error, Result, Token, model::*, store::*};
+use crate::{Error, Result, auth::Actor, model::*, store::*};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 fn action_event(
     db: &Connection,
-    actor: &Token,
+    actor: &Actor,
     object: &Value,
     kind: &str,
     input: &Value,
@@ -37,7 +37,7 @@ fn action_event(
 }
 pub(crate) fn mutate(
     db: &Connection,
-    actor: &Token,
+    actor: &Actor,
     path: &str,
     b: &Value,
     at: i64,
@@ -130,7 +130,7 @@ pub(crate) fn mutate(
 }
 fn task_action(
     db: &Connection,
-    actor: &Token,
+    actor: &Actor,
     id: &str,
     action: &str,
     b: &Value,

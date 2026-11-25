@@ -3,6 +3,11 @@ use axum::extract::Request;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+pub(crate) struct Actor {
+    pub machine: String,
+    pub session_id: String,
+}
+
 pub(crate) fn authenticate(config: &Config, request: &Request) -> crate::Result<Token> {
     let auth = request
         .headers()
