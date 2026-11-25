@@ -101,6 +101,32 @@ pub fn overlap(a: &str, b: &str) -> bool {
         || a.strip_prefix(b).is_some_and(|s| s.starts_with('/'))
         || b.strip_prefix(a).is_some_and(|s| s.starts_with('/'))
 }
+pub fn resources(v: &Value) -> Result<Value> {
+    let Some(input) = v.get("resources") else {
+        return Ok(json!([]));
+    };
+    let input = input
+        .as_array()
+        .ok_or_else(|| Error::invalid("resources must be an array of names"))?;
+    let mut out = BTreeSet::new();
+    for resource in input {
+        let name = resource
+            .as_str()
+            .filter(|s| !s.is_empty() && s.trim() == *s && !s.chars().any(char::is_control))
+            .ok_or_else(|| Error::invalid("Resource names must be nonempty without surrounding whitespace or control characters"))?;
+        out.insert(name);
+    }
+    Ok(json!(out))
+}
+pub fn stale_after_seconds(v: &Value) -> Result<i64> {
+    match v.get("stale_after_seconds") {
+        None => Ok(1800),
+        Some(value) => value
+            .as_i64()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| Error::invalid("stale_after_seconds must be a positive integer")),
+    }
+}
 pub fn revision(obj: &Value, body: &Value) -> Result<()> {
     let requested = body
         .get("expected_revision")
@@ -118,6 +144,13 @@ pub fn bump(obj: &mut Value) {
     obj["revision"] = json!(obj["revision"].as_i64().unwrap() + 1);
 }
 pub fn freshness(task: &mut Value, at: i64) -> Result<()> {
+    // Existing schema-2 task bodies predate these additive fields. Reads supply
+    // defaults without rewriting records, events or cached retry responses.
+    if task.get("resources").is_none() {
+        task["resources"] = json!([]);
+    }
+    let window = stale_after_seconds(task)?;
+    task["stale_after_seconds"] = json!(window);
     let stale = if task["status"] == "working" {
         let seen = task["owner_last_seen_at"]
             .as_str()
@@ -125,7 +158,7 @@ pub fn freshness(task: &mut Value, at: i64) -> Result<()> {
         let seen = chrono::DateTime::parse_from_rfc3339(seen)
             .map_err(|_| Error::internal())?
             .timestamp();
-        at - seen >= 1800
+        at.saturating_sub(seen) >= window
     } else {
         false
     };

@@ -119,18 +119,18 @@ class BoardCLI(unittest.TestCase):
                 self.fail('Server did not shut down on SIGTERM')
         self.assertEqual(process.returncode, 0, self.safe(self.log.read_text()))
 
-    def invoke(self, actor, *args, body=None, readable=False):
+    def invoke(self, actor, *args, body=None, readable=False, cwd=None, select_project=True):
         command = [sys.executable, str(CLI), '--config', str(self.clients[actor]), '--session-id', self.ids[actor]]
         if not readable:
             command += ['--json']
-        if self.project:
+        if self.project and select_project:
             command += ['--project', self.project['id']]
         command += list(args)
         if body is not None:
             command += ['--file', '-']
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
         env.pop('AGENT_WORK_SESSION_ID', None)
-        result = subprocess.run(command, cwd=self.root, env=env, input=None if body is None else json.dumps(body),
+        result = subprocess.run(command, cwd=cwd or self.root, env=env, input=None if body is None else json.dumps(body),
                                 capture_output=True, text=True, timeout=10)
         self.assertFalse(any(token in result.stdout + result.stderr for token in self.tokens.values()),
                          'Secret leaked; output suppressed')
@@ -151,6 +151,47 @@ class BoardCLI(unittest.TestCase):
 
     def task(self, title, paths):
         return self.call('a', 'task', 'create', body={'title': title, 'paths': paths})
+
+    def test_worktree_resolution_named_resources_and_quiet_watchers(self):
+        repo = self.root / 'repo'
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        subprocess.run(['git', '-C', str(repo), '-c', 'user.name=QA',
+                        '-c', 'user.email=qa@example.invalid', 'commit', '-q',
+                        '--allow-empty', '-m', 'init'], check=True)
+        worktree = repo / '.claude' / 'worktrees' / 'watching'
+        worktree.parent.mkdir(parents=True)
+        subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '-q',
+                        '-b', 'watching', str(worktree)], check=True)
+        self.call('a', 'project', 'map', '--path', str(repo))
+        nested = worktree / 'nested'
+        nested.mkdir()
+        context = self.invoke('b', 'context', cwd=nested, select_project=False)
+        self.assertEqual(context.returncode, 0, self.safe(context.stdout + context.stderr))
+        self.assertEqual(json.loads(context.stdout)['project']['id'], self.project['id'])
+
+        ticket = self.call('a', 'task', 'create', '--title', 'IQ8 deployment',
+                           '--resources', 'board:imx95', '--stale-after-seconds', '7200')
+        owned = self.call('a', 'claim', ticket['id'])
+        self.assertEqual(owned['paths'], [])
+        waiting = self.call('b', 'task', 'create', '--title', 'Same board', '--resources', 'board:imx95')
+        conflict = self.call('b', 'claim', waiting['id'], error='resource_conflict')
+        self.assertEqual(conflict['error']['details']['task_id'], ticket['id'])
+        self.stop()
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE tasks SET body=json_set(body,'$.owner_last_seen_at',?) WHERE id=?",
+                       (time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 3600)), ticket['id']))
+        self.start()
+        status = self.call('b', 'status', '--task', ticket['id'])
+        self.assertFalse(status['stale'])
+        self.assertEqual(status['stale_after_seconds'], 7200)
+        self.assertEqual(status['resources'], ['board:imx95'])
+        self.call('b', 'takeover', ticket['id'], '--reason', 'Continue', error='not_stale')
+        text = self.invoke('b', 'status', readable=True)
+        self.assertIn('board:imx95', text.stdout)
+        self.assertIn('stale_after_seconds=7200', text.stdout)
+        self.call('a', 'checkpoint', ticket['id'], '--summary', 'Still watching', '--stale-after-seconds', '10800')
+        self.call('a', 'complete', ticket['id'], '--summary', 'Deploy complete')
+        self.assertEqual(self.call('b', 'claim', waiting['id'])['status'], 'working')
 
     def test_new_chats_register_with_one_machine_config_without_server_or_credential_changes(self):
         original_config = self.clients['a'].read_bytes()

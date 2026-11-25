@@ -137,7 +137,16 @@ pub(crate) fn load(db: &Connection, table: &str, id: &str) -> Result<Value> {
         )
         .optional()?
         .ok_or_else(Error::not_found)?;
-    Ok(serde_json::from_str(&body)?)
+    let mut value: Value = serde_json::from_str(&body)?;
+    if table == "tasks" {
+        if value.get("resources").is_none() {
+            value["resources"] = json!([]);
+        }
+        if value.get("stale_after_seconds").is_none() {
+            value["stale_after_seconds"] = json!(1800);
+        }
+    }
+    Ok(value)
 }
 pub(crate) fn all(db: &Connection, table: &str) -> Result<Vec<Value>> {
     let ids = db
@@ -200,6 +209,18 @@ pub(crate) fn check_paths(db: &Connection, task: &Value) -> Result<()> {
                 }
             }
         }
+        for held in other["resources"].as_array().ok_or_else(Error::internal)? {
+            if task["resources"]
+                .as_array()
+                .ok_or_else(Error::internal)?
+                .contains(held)
+            {
+                let mut e =
+                    Error::conflict("resource_conflict", "Resource is held by working work");
+                e.details = json!({"task_id":other["id"],"owner_session_id":other["owner_session_id"],"resource":held,"current_revision":other["revision"]});
+                return Err(e);
+            }
+        }
     }
     Ok(())
 }
@@ -253,7 +274,12 @@ fn read(
                     |r| r.get(0),
                 )
                 .optional()?
-                .ok_or_else(Error::not_found)?;
+                .ok_or_else(|| {
+                    let mut e = Error::not_found();
+                    e.message = "This checkout isn't mapped to a project; run project map --project ID or pass --project ID".into();
+                    e.details = json!({"machine":machine,"path":path});
+                    e
+                })?;
             load(db, "projects", &id)
         }
         ["v1", "projects", p] => load(db, "projects", p),

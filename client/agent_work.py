@@ -136,8 +136,8 @@ class API:
         return current
 
 
-def checkout_root(path):
-    """Resolve this checkout's root, never the common Git directory or a remote name."""
+def checkout_root(path, shared=True):
+    """Find the main checkout through Git's common directory, including linked worktrees."""
     resolved = str(Path(path).expanduser().resolve())
     if not Path(resolved).is_dir():
         raise WorkError('invalid_request', 'Checkout path must be an existing directory.')
@@ -146,7 +146,47 @@ def checkout_root(path):
                                 capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return resolved
-    return str(Path(result.stdout.strip()).resolve()) if result.returncode == 0 else resolved
+    if result.returncode != 0:
+        return resolved
+    root = str(Path(result.stdout.strip()).resolve())
+    if not shared:
+        return root
+    try:
+        common = subprocess.run(['git', '-C', root, 'rev-parse', '--git-common-dir'],
+                                capture_output=True, text=True, timeout=5)
+        if common.returncode != 0:
+            return root
+        common_path = (Path(root) / common.stdout.strip()).resolve()
+        worktrees = subprocess.run(['git', '--git-dir', str(common_path),
+                                   'worktree', 'list', '--porcelain', '-z'],
+                                  capture_output=True, text=True, timeout=5)
+        # Git lists the main checkout first. A bare main repository has no
+        # checkout, so its common directory itself is the stable mapping key.
+        if worktrees.returncode == 0:
+            first = worktrees.stdout.split('\0\0', 1)[0].split('\0')
+            if 'bare' in first:
+                return str(common_path)
+            if first[0].startswith('worktree '):
+                return str(Path(first[0][len('worktree '):]).resolve())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return root
+
+
+def resolve_project(api, path):
+    local = checkout_root(path, shared=False)
+    shared = checkout_root(path)
+    # Honor existing explicit worktree mappings before the shared mapping.
+    for root in dict.fromkeys((local, shared)):
+        query = urllib.parse.urlencode({'machine': api.machine, 'path': root})
+        try:
+            return api.call('GET', '/projects/resolve?' + query)
+        except WorkError as error:
+            if error.envelope['error']['code'] != 'not_found':
+                raise
+    raise WorkError('not_found',
+                    "This checkout isn't mapped to a project; run project map --project ID or pass --project ID.",
+                    {'machine': api.machine, 'path': local, 'shared_path': shared})
 
 
 def globals_for(parser, defaults=False):
@@ -161,8 +201,9 @@ def globals_for(parser, defaults=False):
 SCHEMAS = {
     'project create': ('name',), 'project map': ('checkout_path',),
     'session register': ('provider', 'native_chat_id'),
-    'task create': ('title', 'description', 'paths[]', 'workspace'),
-    'claim': ('workspace',), 'checkpoint': ('summary', 'blocker', 'workspace'),
+    'task create': ('title', 'description', 'paths[]', 'resources[]', 'stale_after_seconds', 'workspace'),
+    'claim': ('workspace', 'stale_after_seconds'),
+    'checkpoint': ('summary', 'blocker', 'workspace', 'stale_after_seconds'),
     'release': ('reason',), 'complete': ('summary',), 'takeover': ('reason', 'workspace'),
 }
 REQUIRED = {'project create': 'name', 'session register': 'provider',
@@ -196,7 +237,8 @@ def parser():
             for spec in SCHEMAS[name]:
                 field = spec.removesuffix('[]')
                 leaf.add_argument('--' + field.replace('_', '-'), default=argparse.SUPPRESS,
-                                  **({'action': 'append'} if spec.endswith('[]') else {}))
+                                  **({'action': 'append'} if spec.endswith('[]') else
+                                     {'type': int} if field == 'stale_after_seconds' else {}))
         if name in TASK_ACTIONS:
             leaf.add_argument('task_id')
         if name in ('project map', 'project resolve'):
@@ -239,6 +281,9 @@ def input_body(args):
         raise WorkError('invalid_request', 'expected_revision must be a positive integer.')
     if args.operation in CREATIONS and 'expected_revision' in body:
         raise WorkError('invalid_request', 'Creation does not accept expected_revision.')
+    if 'stale_after_seconds' in body and (type(body['stale_after_seconds']) is not int or
+            not 1 <= body['stale_after_seconds'] <= 9223372036854775807):
+        raise WorkError('invalid_request', 'stale_after_seconds must be a positive 64-bit integer.')
     return body
 
 
@@ -246,8 +291,7 @@ def project_id(api, args):
     selected = args.project or api.settings.get('project_id')
     if selected:
         return selected
-    query = urllib.parse.urlencode({'machine': api.machine, 'path': checkout_root('.')})
-    return api.call('GET', '/projects/resolve?' + query)['id']
+    return resolve_project(api, '.')['id']
 
 
 def ensure_revision(api, body, path):
@@ -282,8 +326,7 @@ def execute(args):
     if op == 'project list':
         return api.call('GET', '/projects')
     if op == 'project resolve':
-        query = urllib.parse.urlencode({'machine': api.machine, 'path': checkout_root(args.path)})
-        return api.call('GET', '/projects/resolve?' + query)
+        return resolve_project(api, args.path)
     if op == 'project create':
         path = '/projects'
     elif op in TASK_ACTIONS:
@@ -329,8 +372,9 @@ def task_lines(task, sessions=None):
     if owner:
         identity += f" ({owner['provider']} / {owner['machine']} / chat={owner.get('native_chat_id') or '-'})"
     return [f"{task['id']} [{task['status']}] r{task['revision']} {task['title']}",
-            f"  owner: {identity}; last_seen={task.get('owner_last_seen_at') or '-'}; stale={task['stale']}",
+            f"  owner: {identity}; last_seen={task.get('owner_last_seen_at') or '-'}; stale={task['stale']}; stale_after_seconds={task.get('stale_after_seconds', 1800)}",
             f"  paths: {json.dumps(task['paths'], ensure_ascii=False)}; workspace: {task.get('workspace') or '-'}",
+            f"  resources: {json.dumps(task.get('resources', []), ensure_ascii=False)}",
             f"  description: {task.get('description', '')}",
             f"  progress: {task['summary'] or '-'}; blocker: {task.get('blocker') or '-'}"]
 

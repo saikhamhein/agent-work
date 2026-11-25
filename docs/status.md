@@ -4,6 +4,16 @@ Agent Work is running on **sai-rog as a systemd user service**, with **sai-Latit
 
 The user explicitly wiped the old root installation and prelaunch board data. This is a fresh board with new machine credentials. The unused migration script, database-adoption option and migration-only tests have been removed.
 
+## Local feedback fixes — ready for review, not deployed
+
+The working tree based on `40e5fb912d9962ed22714ed9dcf106066fc5d5d3` now resolves linked Git worktrees through the common repository to the main checkout mapping, preserving existing exact worktree mappings. Missing mappings explain `project map --project ID` or `--project ID` in both CLI and API errors.
+
+Tickets accept immutable `resources` arrays and configurable `stale_after_seconds` (positive integer, default 1800). Creation, claim, and owner checkpoint can set the window. Claims atomically check both paths and exact project-scoped resource names; stale work retains all holds. Release/completion free them; takeover preserves holds and the stale window. Schema remains version 2: existing task bodies receive defaults on reads without rewriting data or stored retry responses.
+
+Validation on this uncommitted source, 2026-11-25: `cargo test --locked` (33 tests), Python client suite (29), real temporary-server/CLI suite (5), `cargo fmt --check`, and `cargo clippy --all-targets --locked -- -D warnings` passed. The real CLI test resolves from `.claude/worktrees/watching/nested` without `--project`, rejects a competing board claim, and verifies a two-hour watcher remains fresh after one quiet hour across server restart. Tests use temporary credentials/databases; no actual board hardware is touched. Relative documentation links and whitespace checks passed. Local HEAD matches fetched origin/main at the base revision above.
+
+The installed service, both machines' installed clients, and installed skills still use the prior release. A future authorized update must install server, CLI, and shared skill together. Until then, continue passing `--project ID` in worktree briefs. See the [decision record](../journal/2026-11-25-1807-codex-board-feedback.md).
+
 ## Installed and verified
 
 - ROG service is enabled and active under the user account. Binary, configs, database and unit are under the user's home directory.

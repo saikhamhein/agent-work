@@ -51,10 +51,12 @@ returns the selected/generated ID. Use that ID on subsequent commands. The CLI
 does not rewrite the shared machine config or create per-chat credentials.
 
 `--project ID` overrides the optional config default. Without either, resolve
-the current checkout root through the server's explicit machine/path mapping.
-Each clone/worktree root is mapped separately to the same stable project ID;
-subdirectories resolve to their checkout root. Non-Git directories also work.
-There is no project inference from names/remotes and no local mapping fallback.
+the current checkout through the server's explicit machine/path mapping.
+Git worktrees share their main checkout mapping, found through Git's common
+repository directory; map once from the main checkout or any worktree. Existing
+explicit worktree mappings take precedence. Clones remain separate, and nested
+directories resolve to their checkout. Non-Git directories also work. Unmapped
+checkouts explain how to map or pass --project; names/remotes never infer identity.
 
 ## Work
 
@@ -75,12 +77,16 @@ agent-work takeover '<stale-task-id>' --reason 'Inspected old workspace; continu
 ```
 
 Only title is required to create a ticket. Repeat `--paths` for repository-relative
-paths, or supply a JSON array through `--file`. Workspace is optional plain text.
-Tickets are open, working, or done. Claiming reserves all declared paths
-atomically; conflicts identify the other task, owner, and overlapping path.
+paths, and `--resources board:imx95` for exact named resources, or supply JSON
+arrays through `--file`. Resource names are case-sensitive and project-scoped;
+filesystem paths and resource names are separate. Workspace is optional plain text.
+Tickets are open, working, or done. Claiming reserves all declared paths and
+resources atomically; conflicts identify the other task, owner, and path/resource.
 Only the owner can checkpoint, release, or complete. Checkpoint records summary,
 optional blocker/workspace, and refreshes last-seen. Reading never refreshes it.
-Ownership persists when marked stale after 30 minutes; another session may
+Use `--stale-after-seconds 7200` on task create, claim, or owner checkpoint for
+quiet watchers. The default is 1800 seconds (30 minutes); the value must be a
+positive integer. Reads show the configured window. Ownership persists when stale; another session may
 explicitly take over with a reason. The stale owner can checkpoint until a
 takeover succeeds. Direct filesystem operations remain cooperative.
 
@@ -88,7 +94,7 @@ Commands: `project create/list/show/map/resolve`, `session register/show`,
 `task create`, `context`, `status`, `events`, `claim`, `checkpoint`, `release`,
 `complete`, `takeover`. Use command `--help` for flags. Global `--config`,
 `--project`, `--session-id`, and `--json` work before or after command names. Text context/status
-shows owner provider/machine/chat, paths, workspace, progress, blocker, last-seen,
+shows owner provider/machine/chat, paths, resources, workspace, progress, blocker, last-seen,
 stale state, and event cursor. JSON mode returns API objects; filtered status
 returns the task list, while `status --task` returns one Task.
 

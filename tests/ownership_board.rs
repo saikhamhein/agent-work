@@ -113,6 +113,8 @@ async fn free_creation_owner_progress_and_three_status_lifecycle_need_no_gates()
         "title",
         "description",
         "paths",
+        "resources",
+        "stale_after_seconds",
         "status",
         "owner_session_id",
         "owner_last_seen_at",
@@ -888,7 +890,6 @@ async fn removed_routes_and_obsolete_input_fields_have_no_compatibility_surface(
         error(f.act(A, &t, action, json!({})).await, 404, "not_found");
     }
     for (field, value) in [
-        ("resources", json!([])),
         ("dependencies", json!([])),
         ("priority", json!(1)),
         ("acceptance_criteria", json!(["old gate"])),

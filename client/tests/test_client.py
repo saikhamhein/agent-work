@@ -22,7 +22,8 @@ SESSION = {'id': 'session', 'provider': 'codex', 'machine': 'machine',
            'native_chat_id': 'chat-123', 'created_at': '2026-11-25T03:00:00Z'}
 PROJECT = {'id': 'project', 'name': 'Example', 'revision': 3, 'created_at': '2026-11-25T03:00:00Z'}
 TASK = {'id': 'task', 'project_id': 'project', 'title': 'Parser work', 'description': 'Fix empty input',
-        'paths': ['src/parser'], 'status': 'working', 'owner_session_id': 'session',
+        'paths': ['src/parser'], 'resources': ['board:imx95'], 'stale_after_seconds': 7200,
+        'status': 'working', 'owner_session_id': 'session',
         'owner_last_seen_at': '2026-11-25T03:00:00Z', 'stale': True, 'workspace': 'scratch clone',
         'summary': 'Investigating', 'blocker': 'Need board', 'revision': 7,
         'created_at': '2026-11-25T03:00:00Z', 'updated_at': '2026-11-25T03:00:00Z'}
@@ -356,23 +357,74 @@ class ClientTests(unittest.TestCase):
     def test_unmapped_checkout_fails_without_local_queue(self):
         self.handler = lambda m, p, b: (404, {'error': {'code': 'not_found', 'message': 'No mapping', 'details': {}}}) if '/resolve?' in p else None
         code, result, _ = self.invoke('context')
+        for instruction in ("isn't mapped", 'project map', '--project'):
+            self.assertIn(instruction, result['error']['message'])
         self.assertEqual((code, result['error']['code']), (1, 'not_found'))
         self.assertFalse(any(c[0] == 'POST' for c in self.calls))
         self.assertEqual(sorted(p.name for p in Path(self.tmp.name).iterdir()), ['config.json'])
 
-    def test_clone_worktree_and_non_git_directories_have_distinct_roots(self):
+    def test_worktrees_share_main_root_and_clones_remain_distinct(self):
         repo = Path(self.tmp.name) / 'repo'
         subprocess.run(['git', 'init', '-q', str(repo)], check=True)
         subprocess.run(['git', '-C', str(repo), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
-        worktree = Path(self.tmp.name) / 'worktree'
+        worktree = repo / '.claude' / 'worktrees' / 'watching'
+        worktree.parent.mkdir(parents=True)
         subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '-q', str(worktree), '-b', 'other'], check=True)
         clone = Path(self.tmp.name) / 'clone'
         subprocess.run(['git', 'clone', '-q', str(repo), str(clone)], check=True)
         for root in (repo, worktree, clone):
             nested = root / 'nested'
             nested.mkdir()
-            self.assertEqual(client.checkout_root(nested), str(root))
+            self.assertEqual(client.checkout_root(nested), str(repo if root == worktree else root))
+            self.assertEqual(client.checkout_root(nested, shared=False), str(root))
+        def mapping(method, path, body):
+            if '/resolve?' in path:
+                if client.urllib.parse.parse_qs(client.urllib.parse.urlsplit(path).query)['path'] == [str(repo)]:
+                    return 200, PROJECT
+                return 404, {'error': {'code': 'not_found', 'message': 'Object not found', 'details': {}}}
+        self.handler = mapping
+        code, result, _ = self.invoke('project', 'resolve', '--path', str(worktree / 'nested'))
+        self.assertEqual((code, result), (0, PROJECT))
+        resolves = [call for call in self.calls if '/resolve?' in call[1]]
+        self.assertEqual(len(resolves), 2)
+        self.assertIn('path=' + client.quote(worktree), resolves[0][1])
+        self.assertIn('path=' + client.quote(repo), resolves[1][1])
+        code, _, _ = self.invoke('project', 'map', '--project', 'project', '--path', str(worktree))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.calls[-1][2]['checkout_path'], str(repo))
+        # An explicit worktree mapping wins over the common mapping.
+        self.handler = None
+        self.calls.clear()
+        code, _, _ = self.invoke('project', 'resolve', '--path', str(worktree))
+        self.assertEqual(code, 0)
+        self.assertEqual(sum('/resolve?' in call[1] for call in self.calls), 1)
         self.assertEqual(client.checkout_root(self.tmp.name), self.tmp.name)
+
+    def test_resource_and_stale_window_flags_and_json(self):
+        code, _, _ = self.invoke('task', 'create', '--title', 'Watch', '--resources', 'board:imx95',
+                                 '--resources', 'probe:one', '--stale-after-seconds', '7200')
+        self.assertEqual(code, 0)
+        self.assertEqual(self.calls[-1][2], {'title': 'Watch', 'resources': ['board:imx95', 'probe:one'],
+                                           'stale_after_seconds': 7200})
+        for action, extra in [('claim', []), ('checkpoint', ['--summary', 'Still watching'])]:
+            code, _, _ = self.invoke(action, 'task', *extra, '--stale-after-seconds', '10800')
+            self.assertEqual(code, 0)
+            self.assertEqual(self.calls[-1][2]['stale_after_seconds'], 10800)
+        for invalid in (0, -1, True, None, 1.5, '7200', 2**63):
+            self.calls.clear()
+            code, result, _ = self.invoke('task', 'create', '--file', '-',
+                stdin=json.dumps({'title': 'Bad', 'stale_after_seconds': invalid}))
+            self.assertEqual((code, result['error']['code']), (1, 'invalid_request'))
+            self.assertEqual(self.calls, [])
+
+    def test_shared_mapping_does_not_mask_service_or_auth_errors(self):
+        for failure in ('service_unavailable', 'forbidden'):
+            self.calls.clear()
+            self.handler = lambda m, p, b: (403, {'error': {'code': failure, 'message': 'Failed', 'details': {}}}) if '/resolve?' in p else None
+            with mock.patch.object(client, 'checkout_root', side_effect=['/worktree', '/main']):
+                code, result, _ = self.invoke('context')
+            self.assertEqual((code, result['error']['code']), (1, failure))
+            self.assertEqual(sum('/resolve?' in call[1] for call in self.calls), 1)
 
     def test_identity_and_mapping_machine_checks_prevent_writes(self):
         code, result, _ = self.invoke('--session-id', 'different', 'claim', 'task')
@@ -409,7 +461,8 @@ class ClientTests(unittest.TestCase):
             code, text, err = self.invoke(*args, json_mode=False)
             self.assertEqual((code, err), (0, ''))
             for needed in ('Parser work', 'other-owner', 'claude', 'other-machine', 'other-chat', 'src/parser', 'scratch clone',
-                           'Investigating', 'Need board', '2026-11-25T03:00:00Z', 'stale=True', 'latest_event_id: 42'):
+                           'board:imx95', 'stale_after_seconds=7200', 'Investigating', 'Need board',
+                           '2026-11-25T03:00:00Z', 'stale=True', 'latest_event_id: 42'):
                 self.assertIn(needed, text)
         self.assertFalse(any(c[0] == 'POST' for c in self.calls))
 

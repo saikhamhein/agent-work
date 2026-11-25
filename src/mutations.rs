@@ -113,13 +113,25 @@ pub(crate) fn mutate(
             Ok((200, p))
         }
         ["v1", "projects", project, "tasks"] => {
-            fields(b, &["title", "description", "paths", "workspace"])?;
+            fields(
+                b,
+                &[
+                    "title",
+                    "description",
+                    "paths",
+                    "resources",
+                    "stale_after_seconds",
+                    "workspace",
+                ],
+            )?;
             let title = string(b, "title")?;
             let description = optional_text(b, "description", false)?.unwrap_or(json!(""));
             let paths = paths(b)?;
+            let resources = resources(b)?;
+            let stale_after_seconds = stale_after_seconds(b)?;
             let workspace = optional_text(b, "workspace", false)?.unwrap_or(Value::Null);
             load(db, "projects", project)?;
-            let task = json!({"id":id(),"project_id":project,"title":title,"description":description,"paths":paths,"status":"open","owner_session_id":null,"owner_last_seen_at":null,"stale":false,"workspace":workspace,"summary":"","blocker":null,"revision":1,"created_at":stamp(at),"updated_at":stamp(at)});
+            let task = json!({"id":id(),"project_id":project,"title":title,"description":description,"paths":paths,"resources":resources,"stale_after_seconds":stale_after_seconds,"status":"open","owner_session_id":null,"owner_last_seen_at":null,"stale":false,"workspace":workspace,"summary":"","blocker":null,"revision":1,"created_at":stamp(at),"updated_at":stamp(at)});
             save(db, "tasks", &task)?;
             action_event(db, actor, &task, "task.created", b, at)?;
             Ok((201, task))
@@ -137,8 +149,14 @@ fn task_action(
     at: i64,
 ) -> Result<(u16, Value)> {
     let allowed: &[&str] = match action {
-        "claim" => &["expected_revision", "workspace"],
-        "checkpoint" => &["expected_revision", "summary", "blocker", "workspace"],
+        "claim" => &["expected_revision", "workspace", "stale_after_seconds"],
+        "checkpoint" => &[
+            "expected_revision",
+            "summary",
+            "blocker",
+            "workspace",
+            "stale_after_seconds",
+        ],
         "release" => &["expected_revision", "reason"],
         "complete" => &["expected_revision", "summary"],
         "takeover" => &["expected_revision", "reason", "workspace"],
@@ -157,6 +175,10 @@ fn task_action(
     };
     let workspace = optional_text(b, "workspace", false)?;
     let blocker = optional_text(b, "blocker", true)?;
+    let window = b
+        .get("stale_after_seconds")
+        .map(|_| stale_after_seconds(b))
+        .transpose()?;
     let mut task = load(db, "tasks", id)?;
     revision(&task, b)?;
     freshness(&mut task, at)?;
@@ -239,6 +261,9 @@ fn task_action(
             task["blocker"] = Value::Null;
         }
         _ => return Err(Error::not_found()),
+    }
+    if let Some(window) = window {
+        task["stale_after_seconds"] = json!(window);
     }
     task["updated_at"] = json!(stamp(at));
     bump(&mut task);

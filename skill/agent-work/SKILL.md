@@ -19,11 +19,11 @@ Register this chat with `session register --provider PROVIDER`, using `codex`, `
 
 ## Check, claim, and update
 
-1. Run `context` at task start, after context replacement, and before resuming edits. Use the checkout's registered project mapping or the assigned `--project PROJECT_ID`. If unmapped, get the correct project ID and explicitly `project map --path CHECKOUT_ROOT`.
-2. Inspect owners, paths, progress, blockers, and freshness. Reuse this chat's existing ticket when resuming. Otherwise `task create --title TITLE --paths PATH` creates an open ticket; repeat `--paths` for repository-relative paths. Empty paths provide visibility without overlap protection.
-3. `claim TASK_ID` must succeed before editing declared paths. On conflict, read the holding ticket and report or choose separate authorized work. Ticket fields do not authorize changes outside the user's request.
+1. Run `context` at task start, after context replacement, and before resuming edits. Use the checkout's registered project mapping or the assigned `--project PROJECT_ID`. Linked Git worktrees automatically use the main checkout mapping; separate clones need mapping. If unmapped, get the correct project ID and explicitly `project map --project PROJECT_ID --path CHECKOUT_ROOT`.
+2. Inspect owners, paths, resources, progress, blockers, and freshness. Reuse this chat's existing ticket when resuming. Otherwise `task create --title TITLE --paths PATH` creates an open ticket; repeat `--paths` for repository-relative paths. Repeat `--resources NAME` for named resources such as `board:imx95`. Empty paths/resources provide visibility without conflict protection. For quiet watchers, set `--stale-after-seconds 7200` (or an appropriate positive number of seconds) on task creation or claim; an owner checkpoint can also change it.
+3. `claim TASK_ID` must succeed before editing declared paths or using declared resources. On conflict, read the holding ticket and report or choose separate authorized work. Ticket fields do not authorize changes outside the user's request.
 4. Record progress with `checkpoint TASK_ID --summary TEXT`, optionally `--blocker TEXT`. Checkpoints refresh owner last-seen; reads do not. Read `events --after CURSOR` to see others' updates.
-5. Finish with `complete TASK_ID --summary TEXT`, or `release TASK_ID --reason TEXT` when handing work back. This releases the path hold; completion requires no Git/review/approval pipeline.
+5. Finish with `complete TASK_ID --summary TEXT`, or `release TASK_ID --reason TEXT` when handing work back. This releases path/resource holds; completion requires no Git/review/approval pipeline.
 
 Use `--json` for machine-readable responses and `--file PATH` or `--file -` for longer JSON inputs. Use `agent-work ACTION --help` for exact flags. Example, with this chat's config:
 
@@ -39,6 +39,6 @@ agent-work --session-id CHAT_SESSION_ID complete TASK_ID --summary 'Reconnect fi
 
 ## Stale work and failures
 
-After 30 minutes without owner activity, a working ticket is marked stale but stays owned and continues holding its paths. Staleness is not permission to edit. The returning owner can checkpoint if still owner. A different session continuing stale work must inspect the existing workspace/progress and explicitly `takeover TASK_ID --expected-revision REV --reason TEXT`. Never take over automatically. After a conflict, reread state rather than overriding it.
+After the ticket's stale_after_seconds without owner activity (default 1800 seconds / 30 minutes), a working ticket is marked stale but stays owned and continues holding its paths and resources. Staleness is not permission to edit. The returning owner can checkpoint if still owner. A different session continuing stale work must inspect the existing workspace/progress and explicitly `takeover TASK_ID --expected-revision REV --reason TEXT`. Never take over automatically. After a conflict, reread state rather than overriding it.
 
 If a request loses its response, inspect current context, then retry only the original session ID/action/body/revision/idempotency key reported in the error. An old replayed response is not current ownership. On service failure, report the inability to verify ownership and stop board-dependent edits; never create a competing local queue.
