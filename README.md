@@ -8,7 +8,7 @@ active agents → Python CLI → private Rust/Axum service → SQLite + events
 
 All sessions have the same permissions. The board does not start, wake, message, or dispatch agents.
 
-Status: the implementation is being reduced to this scope. Examples below target the [minimal API contract](docs/api-contract.md); integrated verification is pending. [Current handoff](docs/status.md) records evidence and remaining work. Earlier product test totals are not current evidence.
+Status: the reduced implementation is locally verified and independently reviewed. The [current handoff](docs/status.md) records the exact candidate, 48 passing tests, review verdict, and remaining operational checks. Examples follow the [minimal API contract](docs/api-contract.md); deployment and the real-session pilot remain unverified.
 
 ## Local setup
 

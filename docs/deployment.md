@@ -1,6 +1,6 @@
 # Private deployment
 
-Runbook only. The minimal implementation is not yet verified or deployed. These are operator steps for an authorized installation; no existing service/configuration is changed by local development.
+Runbook only. The minimal implementation is locally verified; deployment remains unverified. See [current status](status.md). These are operator steps for an authorized installation; no existing service/configuration is changed by local development.
 
 ## Separate layout
 
