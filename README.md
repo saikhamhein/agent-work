@@ -10,7 +10,7 @@ All sessions have the same permissions. The board does not start, wake, message,
 
 Agents use the [shared skill](skill/agent-work/SKILL.md), which runs the CLI with one private credential config per machine and a separate ownership ID per chat. Registered projects should reference the skill in their agent instructions so checks happen at task start and after interruption. See [agent setup](docs/agent-workflow.md).
 
-Status: the earlier deployment is active on `sai-rog`; the machine-authentication and user-service replacement is being prepared. The [current handoff](docs/status.md) records the installed revision, verification, validation results and remaining operational checks. Examples follow the [minimal API contract](docs/api-contract.md).
+Status: running on `sai-rog` as a user service, with the office laptop connected using its own machine credential. The [current handoff](docs/status.md) records the installed revision, verification, validation results and remaining operational checks. Examples follow the [minimal API contract](docs/api-contract.md).
 
 ## Install on a client laptop
 

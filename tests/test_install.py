@@ -85,7 +85,7 @@ class InstallationInputs(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     PROVISION.load_machines(self.machines)
 
-    def setup_installation(self, update=False, adopt=False):
+    def setup_installation(self, update=False):
         self.source = self.root / 'checkout'
         (self.source / 'target/release').mkdir(parents=True)
         (self.source / 'target/release/agent-work-server').write_bytes(b'test-release-binary')
@@ -100,11 +100,11 @@ class InstallationInputs(unittest.TestCase):
         self.args = argparse.Namespace(expected_commit='a' * 40,
                                        binary_sha256=hashlib.sha256(b'test-release-binary').hexdigest(),
                                        listen_port=None, url='https://fresh-host.example:9876',
-                                       machines_file=self.machines, update=update, use_existing_database=adopt)
+                                       machines_file=self.machines, update=update)
         self.mapping = {}
         self.dirty = False
         self.commands = []
-        if update or adopt:
+        if update:
             self.layout['state'].mkdir(parents=True)
             self.create_database(self.layout['state'] / 'work.sqlite')
         if update:
@@ -209,17 +209,6 @@ class InstallationInputs(unittest.TestCase):
         with self.environment(), self.assertRaisesRegex(ValueError, 'working tree changes'):
             INSTALLER.preflight(self.args)
 
-    def test_database_adoption_validates_and_does_not_change_board(self):
-        self.setup_installation(adopt=True)
-        database = self.layout['state'] / 'work.sqlite'
-        original = database.read_bytes()
-        backups = self.layout['state'] / 'backups'
-        backups.mkdir()
-        (backups / 'system-handoff.sqlite').write_bytes(b'preserved snapshot')
-        with self.environment():
-            INSTALLER.preflight(self.args)
-        self.assertEqual(database.read_bytes(), original)
-        self.assertFalse(self.layout['config'].exists())
 
     def test_update_preserves_credentials_and_database(self):
         self.setup_installation(update=True)
@@ -235,23 +224,6 @@ class InstallationInputs(unittest.TestCase):
         self.assertTrue(any(command[:3] == ['systemctl', '--user', 'restart'] for command in self.commands))
         self.assertFalse(any('sudo' in command or 'useradd' in command for command in self.commands))
 
-    def test_database_adoption_preserves_legacy_credentials_until_success(self):
-        self.setup_installation(adopt=True)
-        self.layout['config'].mkdir(parents=True)
-        legacy_directory = self.layout['config'] / 'sessions'
-        legacy_directory.mkdir()
-        legacy = legacy_directory / 'old-chat.json'
-        legacy.write_text('old token')
-        manifest = self.layout['config'] / 'sessions.json'
-        manifest.write_text('[]')
-        with self.environment():
-            prepared = INSTALLER.preflight(self.args)
-        self.assertEqual(set(prepared['legacy_files']), {legacy, manifest})
-        self.assertEqual(legacy.read_text(), 'old token')
-        with self.environment(), patch.object(INSTALLER, 'wait_ready', side_effect=RuntimeError('not ready')), \
-                self.assertRaisesRegex(RuntimeError, 'not ready'):
-            INSTALLER.install(self.args, prepared)
-        self.assertEqual(legacy.read_text(), 'old token')
 
     def test_invalid_backend_port_is_rejected_before_binding(self):
         self.setup_installation()
@@ -259,27 +231,30 @@ class InstallationInputs(unittest.TestCase):
         with self.environment(), self.assertRaisesRegex(ValueError, 'listen port'):
             INSTALLER.preflight(self.args)
 
-    def test_successful_adoption_retires_legacy_tokens_and_preserves_work(self):
-        self.setup_installation(adopt=True)
-        self.layout['config'].mkdir(parents=True)
-        legacy_directory = self.layout['config'] / 'sessions'
-        legacy_directory.mkdir()
-        (legacy_directory / 'old-chat.json').write_text('old token')
-        (self.layout['config'] / 'sessions.json').write_text('[]')
+
+    def test_fresh_install_refuses_existing_database(self):
+        self.setup_installation()
+        self.layout['state'].mkdir(parents=True)
         database = self.layout['state'] / 'work.sqlite'
-        original = database.read_bytes()
+        database.write_bytes(b'existing board')
+        with self.environment(), self.assertRaisesRegex(ValueError, 'Existing database'):
+            INSTALLER.preflight(self.args)
+        self.assertEqual(database.read_bytes(), b'existing board')
+
+    def test_fresh_install_creates_private_machine_config_and_database(self):
+        self.setup_installation()
         with self.environment(), patch.object(INSTALLER, 'wait_ready'), \
                 patch.object(INSTALLER, 'health', return_value=(401, None)), contextlib.redirect_stdout(io.StringIO()):
             prepared = INSTALLER.preflight(self.args)
             INSTALLER.install(self.args, prepared)
-        self.assertEqual(database.read_bytes(), original)
-        self.assertFalse(legacy_directory.exists())
-        self.assertFalse((self.layout['config'] / 'sessions.json').exists())
-        client = json.loads((self.layout['config'] / 'client.json').read_text())
+        client_path = self.layout['config'] / 'client.json'
+        client = json.loads(client_path.read_text())
         self.assertEqual(client['machine'], 'fresh-host')
         self.assertNotIn('session_id', client)
-        self.assertEqual((self.layout['config'] / 'client.json').stat().st_mode & 0o777, 0o600)
-        self.assertFalse(any('init' in command for command in self.commands))
+        self.assertEqual(client_path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.layout['state'] / 'work.sqlite').stat().st_mode & 0o777, 0o600)
+        self.assertTrue(any('init' in command for command in self.commands))
+        self.assertTrue(any(command[:3] == ['systemctl', '--user', 'enable'] for command in self.commands))
 
     def test_root_is_rejected_even_for_check_only(self):
         self.setup_installation()

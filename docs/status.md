@@ -1,46 +1,29 @@
 # Current handoff — 2026-11-25
 
-The product remains a passive ownership board: equal chats, open/working/done tickets, atomic path claims, progress/blockers, advisory freshness, explicit stale takeover and events. It does not start or wake agents. [Requirements](requirements.md) and [API contract](api-contract.md) define the behavior.
+Agent Work is running on **sai-rog as a systemd user service**, with **sai-Latitude-5550 connected**. Authentication is once per machine; each chat registers/selects its own non-secret ownership ID. Routine installation, configuration, updates and restarts require no sudo. Use the tracked [deployment runbook](deployment.md) and [shared agent instructions](agent-workflow.md).
 
-## Current change
+The user explicitly wiped the old root installation and prelaunch board data. This is a fresh board with new machine credentials. The unused migration script, database-adoption option and migration-only tests have been removed.
 
-The user explicitly chose **one credential per machine**, separate non-secret chat ownership IDs, and a **systemd user service like agent-memory**. Old per-chat credentials will be replaced, without a compatibility authentication path. Database schema remains version 2; existing tickets, sessions, mappings and events are retained.
+## Installed and verified
 
-Machine authentication, CLI selection, shared skill and credential provisioning are implemented over base commit `6f4ed1f543c8665c527f7a759917eaacb1bf768c`. The user-service installer and one-time system-service cleanup are implemented and reviewed. This source change has not yet been deployed.
+- ROG service is enabled and active under the user account. Binary, configs, database and unit are under the user's home directory.
+- Private API: https://sai-rog.tail8d2936.ts.net:8791, forwarding to loopback 127.0.0.1:8790. Authenticated HTTPS, unauthenticated 401 and restart checks passed. Existing agent-memory user service and HTTPS 8787 mapping remain unchanged.
+- Both machines have the same installed CLI/shared skill and distinct machine credentials in mode-0600 client.json files. Old per-chat client configs are removed. Office login-shell CLI discovery passed; its existing checkout edits were preserved.
+- Office context sees ROG's working ticket. Office create/claim/checkpoint/complete passed, ending at revision 4; ROG reread the completed ticket. Both machine credentials were denied when selecting the other machine's chat ID.
+- A second actual ROG chat registered using the existing machine credential, without changing either config or restarting the server. Registrations leave the shared client config unchanged.
 
-Coordinator observed these checks against the current auth implementation:
+Initial user deployment source: `895a090c490653d64713dc958128c4c5119a7c5c`. Subsequent source changes remove migration-only installer code and update operational records; server/CLI/skill code is unchanged. Exact installed metadata is in `~/.local/share/agent-work/deployment.json`.
 
-| Check | Result |
-| --- | --- |
-| Rust unit/ownership/machine-auth tests | 30 passed |
-| Rust formatting and Clippy, all targets, warnings denied | Passed |
-| Python CLI tests | 27 passed |
-| Client installer tests | 7 passed |
-| User installer/provisioning tests | 17 passed |
-| Cleanup/snapshot/helper tests | 12 passed |
-| Release build | Passed |
-| Real release-server CLI scenarios | 4 passed |
-
-The real-server suite uses temporary state: multiple chats share one credential, retain separate ownership, register without changing the credential file or restarting the server, and exercise claim conflicts, progress, restart and stale takeover. These are local simulations. Independent machine-auth/backend/CLI review found no actionable issues. The cleanup tests verify database/snapshot contents, private file modes, refusal of unknown files/existing destinations, and restart of the old service on copy failure. Installer checks cover database adoption, legacy credential removal after readiness, updates preserving config/database, and unchanged Tailscale mappings. These checks use temporary state and mocked host operations; the actual migration has not run. An independent review found the scripts compatible with ROG's current layout.
-
-New release binary SHA256:
+Release binary SHA256:
 
 ```text
 7da7acd3494206b87fe4fa911544a76d51a108f2efe96ea17cc1ffde6a8713b3
 ```
 
-## What is currently installed
+## Validation and handoff
 
-The old **system** service remains active on `sai-rog` at source `ab3a0a5d7e55ac86f6205182fc11c7eeb83fbbfa`, with binary SHA256 `c4cf2d6d78a452e4897da6c437f126d128c0e6cc6f7ea26afa21bc53e7d9735a`. It still uses the superseded per-chat authentication. Do not confuse the new source with the installed service.
+Machine-auth release checks already observed: Rust 30, Python CLI 27, client installer 7 and real release-server CLI 4 tests passed; formatting, Clippy and release build passed. Following migration removal, 16 focused installer tests passed. Host-operation tests use temporary state/mocks; the deployment evidence above comes from the actual hosts. Auth review found no actionable issues. Actual Claude/DeepSeek usage and a deployed restore drill remain unverified.
 
-Its private endpoint is `https://sai-rog.tail8d2936.ts.net:8791`, forwarding to `127.0.0.1:8790`. The earlier deployment verified authenticated health, 401 without a token, restart, shared ownership across two actual Codex chats and unchanged agent-memory user service/HTTPS 8787 mapping. The office laptop later connected successfully with the old client; its completed setup ticket is recorded in board history.
+Fresh project ID: `e9be622d-8980-4d15-9429-2249212309ee`, mapped to `/home/sai/Projects/agent-ticket/agent-work` on ROG and `/home/sai/probe/agent-work` on the laptop. Root chat ownership: `7131d35f-248e-5e63-9dcc-e896014e1afa`; office chat ownership: `47051e1a-6999-5701-a859-fcd56aa70e58`. New chats follow the shared skill to register their own IDs; they reuse their machine's config.
 
-The first cleanup attempt refused a timestamped server-config backup before stopping the service. That known backup format is now accepted with the same owner/type checks; the old system service is still active. The user will run the corrected one-time sudo cleanup; subsequent installation and operation use ordinary-user commands. Follow the tracked [deployment runbook](deployment.md). Cleanup copies and verifies the existing database before removing the earlier system installation, and leaves Tailscale unchanged. User installation then creates fresh machine credentials. Office client updates use `ssh sai-latitude-5550` and must preserve the uncommitted documents/journal in `/home/sai/probe/agent-work`.
-
-Stable project ID: `08278f8d-469e-4085-872d-94d3f7880e15`. Current root ownership ID: `0712096e-8a05-4834-a690-85ae82a27fad`. Machine-auth work ticket: `19d223e7-6e1b-42a6-a3f5-da3923f8cd52`.
-
-## Agent setup and limits
-
-The shared instruction-only skill is tracked in `skill/agent-work/SKILL.md`. One machine config serves Claude Code, Codex and DeepSeek Harness; each chat registers and explicitly selects its own ownership ID. Earlier skill format/discovery checks passed against all three tools. Actual Claude/DeepSeek service usage and a deployed snapshot/restore drill remain unverified.
-
-The private repository is [saikhamhein/agent-work](https://github.com/saikhamhein/agent-work). All installers and migration scripts are tracked; no installation depends on a one-off temporary script. See the [machine-auth decision journal](../journal/2026-11-25-machine-auth.md) for the correction.
+Deployment ticket: `2949e765-2cc9-41dc-88d4-6a65d8d5b9cf`. Office verification ticket: `d008f65d-e695-4249-a047-92a24030d784` (done). See the [deployment journal](../journal/2026-11-25-user-deployment.md) for operational evidence and the [private repository](https://github.com/saikhamhein/agent-work).

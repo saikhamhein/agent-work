@@ -22,7 +22,8 @@ Optional AGENT_WORK_SERVER/AGENT_WORK_CLI select explicit executable paths.
 `python3 -m unittest discover -s tests -p 'test_install.py' -v` checks reusable
 deployment specifications, unique private credentials and file modes, custom
 endpoint/backend ports, overwrite refusal, and non-mutating preflight/conflict
-handling. Preflight tests mock host commands; they never install a
+handling, fresh user installation, and updates that preserve machine credentials
+and the database. Host commands are mocked; they never install a
 service or require root. Actual user-service installation still needs an operational
 check on the target host.
 
@@ -39,6 +40,4 @@ server before adjusting its temporary DB. All processes/state are cleaned up.
 
 `cargo test --test machine_auth` checks multiple chats sharing one machine token,
 foreign-machine session selection and replay denial, per-chat owner/retry scope,
-and rejection of old per-session credential config. `test_machine_auth_upgrade.py`
-checks read-only board fingerprints, snapshot comparisons, unknown-schema refusal,
-atomic private-file replacement/failure cleanup, complete system-to-user board/snapshot copying, known-layout cleanup, and restarting the old service on copy failure in temporary directories.
+and rejection of old per-session credential config.

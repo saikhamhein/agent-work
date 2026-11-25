@@ -51,22 +51,7 @@ Remove `--check-only` to install. Preflight verifies source/binary, destination 
 
 The server's machine config is installed as `client.json`. Other machine configs are staged privately in `~/.config/agent-work/machines/NAME.json`; distribute each only to its intended machine over SSH. Credentials never belong in Git or chat messages. No project, ticket or chat is invented by the installer.
 
-For later code updates, build the reviewed revision and run `deploy/install.py --update` with the same source/binary verification arguments and endpoint. Existing database and machine credentials are reused. Never regenerate credentials merely to update code.
-
-## Replace the earlier system service
-
-This one-time step needs sudo because the earlier installation put files under `/usr/local`, `/etc` and `/var/lib`. Run from the reviewed clean checkout:
-
-```sh
-sudo python3 deploy/move-to-user-service.py \
-  --client-user USERNAME --expected-commit REVIEWED_FULL_COMMIT_SHA
-```
-
-The script verifies the known old installation, stops it, copies the board using SQLite's backup API, and checks schema, integrity and data fingerprints before removing the old system service and its installed files. Existing board rows remain; old per-chat credentials are not reused. It leaves Tailscale mappings untouched. A failed database copy restarts the old service instead of deleting it.
-
-Then run the ordinary-user server installation command above **without sudo**, adding `--use-existing-database`. This adopts the copied database and creates new machine credentials. After successful startup, remove obsolete per-chat client credential files and replace each laptop's old config with its one new machine config. Update the laptop CLI/skill with `install-client.py --update`. Remove shared shell settings that select a global chat ID; each chat selects its own ID.
-
-The service is unavailable between cleanup and user-service startup. Do not run `init` against the copied database or delete it to force installation. Check [current status](status.md) for what has actually been deployed.
+For later code updates, build the reviewed revision and run `deploy/install.py --update --expected-commit REVIEWED_FULL_COMMIT_SHA --binary-sha256 BUILT_BINARY_SHA256`. Omit `--machines-file`; the existing endpoint is read from the machine config. Existing database and machine credentials are reused. Never regenerate credentials merely to update code.
 
 ## Operate and back up
 

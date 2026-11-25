@@ -56,7 +56,6 @@ def preflight(args):
     require(os.geteuid() != 0, 'Run as your ordinary user without sudo')
     require(re.fullmatch(r'[0-9a-f]{40}', args.expected_commit), 'expected commit must be a full Git SHA')
     require(re.fullmatch(r'[0-9a-f]{64}', args.binary_sha256), 'binary SHA256 must be 64 lowercase hex digits')
-    require(not (args.update and args.use_existing_database), '--update and --use-existing-database cannot be combined')
     for command in ('git', 'systemctl', 'systemd-analyze', 'tailscale'):
         require(shutil.which(command), f'Required command is missing: {command}')
     git = ['git', '-C', SOURCE]
@@ -66,7 +65,6 @@ def preflight(args):
     require(hashlib.sha256(binary.read_bytes()).hexdigest() == args.binary_sha256, 'Release binary SHA256 differs')
     database = LAYOUT['state'] / 'work.sqlite'
     machines = None
-    legacy_files = []
     if args.update:
         require(args.machines_file is None, '--update reuses existing machine credentials; omit --machines-file')
         for path in (LAYOUT['binary'], LAYOUT['unit'], LAYOUT['config'] / 'server.toml',
@@ -92,33 +90,9 @@ def preflight(args):
         require(1024 <= listen_port <= 65535, 'listen port must be between 1024 and 65535')
         machines = PROVISION.load_machines(args.machines_file)
         require(any(item['machine'] == socket.gethostname() for item in machines), 'machines file must include this server hostname')
-        for path in (LAYOUT['binary'], LAYOUT['unit']):
+        for path in (LAYOUT['binary'], LAYOUT['config'], LAYOUT['unit']):
             require(not path.exists() and not path.is_symlink(), f'Existing installation path: {path}; use --update for an installed user service')
-        if LAYOUT['config'].exists() or LAYOUT['config'].is_symlink():
-            require(args.use_existing_database and LAYOUT['config'].is_dir() and not LAYOUT['config'].is_symlink(),
-                    'Existing installation path: ' + str(LAYOUT['config']))
-            require({path.name for path in LAYOUT['config'].iterdir()} == {'sessions', 'sessions.json'},
-                    'Database adoption permits only the known legacy session configuration')
-            legacy_directory = LAYOUT['config'] / 'sessions'
-            legacy_manifest = LAYOUT['config'] / 'sessions.json'
-            require(legacy_directory.is_dir() and not legacy_directory.is_symlink()
-                    and legacy_manifest.is_file() and not legacy_manifest.is_symlink(),
-                    'Unsafe legacy session configuration')
-            legacy_files = list(legacy_directory.iterdir())
-            require(all(path.is_file() and not path.is_symlink() and path.suffix == '.json' for path in legacy_files),
-                    'Unexpected legacy session credential contents')
-            legacy_files.append(legacy_manifest)
-        if args.use_existing_database:
-            require(database.is_file() and not database.is_symlink(), 'Moved database is missing or unsafe')
-            require(database.stat().st_uid == os.geteuid(), 'Moved database must belong to the current user')
-            require(all(path.name in ('work.sqlite', 'work.sqlite-wal', 'work.sqlite-shm', 'backups') for path in LAYOUT['state'].iterdir()),
-                    'Database adoption permits only the moved SQLite database and backups directory')
-            backups = LAYOUT['state'] / 'backups'
-            require(not (backups.exists() or backups.is_symlink()) or (backups.is_dir() and not backups.is_symlink() and backups.stat().st_uid == os.geteuid()),
-                    'Migration backups must be a directory owned by the current user')
-            HELPERS.fingerprint(database)
-        else:
-            require(not database.exists() and not database.is_symlink(), 'Existing database requires --use-existing-database')
+        require(not database.exists() and not database.is_symlink(), 'Existing database; use --update for an installed user service')
         require(run(['systemctl', '--user', 'show', '--property=LoadState', '--value', 'agent-work.service']) == 'not-found',
                 'An agent-work user service already exists; use --update')
         with socket.socket() as probe:
@@ -139,7 +113,7 @@ def preflight(args):
     require(f'{hostname}:{https_port}' not in before.get('Web', {}) or mapped, 'HTTPS endpoint already has a different Tailscale mapping')
     CLIENT.install_client(USER_DIRECTORY, check_only=True, update=True)
     return {'machines': machines, 'address': address.rstrip('/'), 'listen_port': listen_port,
-            'https_port': https_port, 'before': before, 'mapped': mapped, 'backend': backend, 'legacy_files': legacy_files}
+            'https_port': https_port, 'before': before, 'mapped': mapped, 'backend': backend}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -176,7 +150,7 @@ def install(args, prepared):
                        (LAYOUT['unit'].parent, 0o755)):
         path.mkdir(parents=True, exist_ok=True, mode=mode)
     if not args.update:
-        LAYOUT['config'].mkdir(parents=True, exist_ok=bool(prepared['legacy_files']), mode=0o700)
+        LAYOUT['config'].mkdir(parents=True, mode=0o700)
         LAYOUT['config'].chmod(0o700)
         (LAYOUT['config'] / 'machines').mkdir(mode=0o700)
         with tempfile.TemporaryDirectory(prefix='agent-work-install-') as temporary:
@@ -195,7 +169,7 @@ def install(args, prepared):
     HELPERS.replace(LAYOUT['binary'], (SOURCE / 'target/release/agent-work-server').read_bytes(), 0o755)
     HELPERS.replace(LAYOUT['unit'], (SOURCE / 'deploy/agent-work.service').read_bytes(), 0o644)
     database = LAYOUT['state'] / 'work.sqlite'
-    if not args.update and not args.use_existing_database:
+    if not args.update:
         run([LAYOUT['binary'], 'init', '--database', database])
     database.chmod(0o600)
     run([LAYOUT['binary'], 'check', '--config', LAYOUT['config'] / 'server.toml'])
@@ -219,11 +193,6 @@ def install(args, prepared):
     run(['systemctl', '--user', 'restart', 'agent-work.service'])
     wait_ready(prepared['backend'], token)
     require(run(['systemctl', '--user', 'is-active', 'agent-work.service']) == 'active', 'User service is not active')
-    # Legacy chat tokens are retired only after the new machine-auth service and HTTPS endpoint pass checks.
-    for path in prepared['legacy_files']:
-        path.unlink()
-    if prepared['legacy_files']:
-        (LAYOUT['config'] / 'sessions').rmdir()
     report = {'host': socket.gethostname(), 'commit': args.expected_commit, 'binary_sha256': args.binary_sha256,
               'url': prepared['address'], 'service': 'agent-work.service', 'service_scope': 'user',
               'authenticated_https': True, 'unauthenticated_status': 401, 'restart_checked': True,
@@ -239,7 +208,6 @@ def main():
     parser.add_argument('--listen-port', type=int, help='Fresh-install backend port, default 8790')
     parser.add_argument('--expected-commit', required=True)
     parser.add_argument('--binary-sha256', required=True)
-    parser.add_argument('--use-existing-database', action='store_true', help='Adopt the database moved into the user state directory')
     parser.add_argument('--update', action='store_true', help='Update the server, CLI and skill while preserving credentials and database')
     parser.add_argument('--check-only', action='store_true', help='Validate prerequisites without changing installation files or services')
     args = parser.parse_args()

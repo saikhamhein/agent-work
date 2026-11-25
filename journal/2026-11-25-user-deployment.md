@@ -1,0 +1,11 @@
+# Fresh user deployment — 2026-11-25
+
+The user wiped the previous root installation and prelaunch board data, then authorized fresh ROG and office-laptop setup. No sudo was used by the agent for either installation. ROG uses the tracked ordinary-user installer; the office client was updated using the tracked client installer via SSH, with its config transferred on stdin. The office checkout's existing uncommitted documents and journal were preserved.
+
+ROG installation source: 895a090c490653d64713dc958128c4c5119a7c5c. Release binary SHA256: 7da7acd3494206b87fe4fa911544a76d51a108f2efe96ea17cc1ffde6a8713b3. The installer reported user scope, authenticated HTTPS, missing-token 401, restart success and preservation of all existing Tailscale mappings. Independently observed enabled/active Agent Work user service and active agent-memory user service.
+
+Office host sai-Latitude-5550 connected through ssh sai-latitude-5550. Its private client.json has one machine credential and no session_id. Registration left that file unchanged; context resolved the shared project and showed the root working ticket. An office ticket was created, claimed, checkpointed and completed at revision 4. Both machines rejected selecting the other machine's ownership ID. ROG also registered a second actual chat with its existing machine token, without changing config bytes or the server PID. Distinct machine credentials and private config modes were checked without printing secrets. Office login-shell CLI discovery passed.
+
+Installed CLI/skill hashes match across both machines: f0819510b5e5f947e8cd9f9e84b989d6b61ed34b090d4d630e74f952a73cfc0a and 0f1281eac8da6d15d93412b5b93761187e97a258473f10d3e7927edbadb12330 respectively. Fresh shared project e9be622d-8980-4d15-9429-2249212309ee maps both checkouts. Root ownership ID 7131d35f-248e-5e63-9dcc-e896014e1afa; office ID 47051e1a-6999-5701-a859-fcd56aa70e58. Office verification ticket d008f65d-e695-4249-a047-92a24030d784 is done; deployment ticket 2949e765-2cc9-41dc-88d4-6a65d8d5b9cf tracks completion.
+
+Removed the unused system-to-user migration code and legacy database-adoption paths. All 16 focused installer tests passed with resource warnings treated as errors. Auth/server/CLI code is unchanged from the already checked machine-auth release. Actual Claude/DeepSeek use and a restore drill remain unverified.
