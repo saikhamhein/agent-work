@@ -1,91 +1,40 @@
-# Agent Work: centralized coordination for coding agents
+# Agent Work: shared ownership visibility
 
-## Summary
+Current scope, 2026-11-25. This replaces the original orchestration brief. Old requirements and implementation remain in Git history only.
 
-Build **agent-work**, a small service that lets Codex, Claude, and DeepSeek share an approved work queue, claim tasks, coordinate changes, and hand work through review and integration.
+An independently active agent checks a shared project board, records its work, and claims a ticket. Other agents see who is working on which paths on their next read. The board does not start, wake, message, or dispatch agents.
 
-Follow agent-memory’s architecture: **one central HTTP service owns SQLite; every machine uses a lightweight CLI**. Use a separate repository, service, credentials, and database. Agent-memory continues holding preferences and lessons; agent-work holds current operational state.
+## Product
 
-The first version uses chat and CLI only. It coordinates existing sessions without launching models or waking idle chats.
+1. Register a unique credential-bound session with provider, machine, and optional chat ID.
+2. Map each local checkout/worktree root explicitly to a stable project ID.
+3. Read project context/status and recent events before work or after interruption.
+4. Create a ticket freely with title, description, declared repository-relative paths, and optional workspace text.
+5. Atomically claim an open ticket and its paths; reject another working ticket's equal/ancestor/descendant paths in the same project.
+6. Owner records progress and optional blocker text, releases ownership, or marks work done.
+7. Show owner metadata, progress/blocker, last-seen time, and advisory stale state after 1800 seconds.
+8. Another session may explicitly take over stale working work with a reason and matching revision; preserve path holds and fence the previous owner.
 
-## Workflow
+All registered sessions are equal. Tickets have only `open`, `working`, and `done` states. Ownership persists until release, completion, or explicit takeover; staleness never releases work automatically. A stale owner may still checkpoint until a takeover wins.
 
-1. **Approve work.** An agent records a proposed plan containing its scope, tasks, and acceptance criteria. The designated coordinator records the user’s approval with a reference to the approving message.
-2. **Claim work.** Agents select approved, unblocked tasks. The server atomically grants ownership and reserves required resources; competing claims receive a conflict.
-3. **Implement separately.** Each implementation task uses its own worktree or clone. The task records its workspace, branch, base commit, and current commit.
-4. **Checkpoint and hand off.** Agents record concise progress, decisions, blockers, and next steps. Another session can retrieve this context after interruption or context replacement.
-5. **Review independently.** A different session claims review of a specific commit. Requested changes return the task to implementation; approval applies only to the reviewed commit.
-6. **Integrate serially.** The designated coordinator acquires the project’s integration slot, checks the reviewed commit and required validation, then merges under the project’s existing authorization rules.
-7. **Record completion.** The coordinator records the resulting commit and acceptance evidence. Only then does the task become done and unblock dependents.
+## Implementation and reliability
 
-The coordinator may subdivide approved scope. Additional scope remains proposed until approved.
+- Separate Rust/Axum/SQLite HTTP service; lightweight Python standard-library CLI; one authoritative database and no local fallback queue.
+- Private deployment with a loopback listener, separate from agent-memory's state/configuration/credentials.
+- Versioned HTTP API, bearer authentication bound to session identity, atomic mutations, revisions, persisted idempotency, and append-only events.
+- Project-scoped path normalization and component-boundary overlap checks; no file/directory modes.
+- CLI: `project`, `session`, `task create`, `context`, `status`, `claim`, `checkpoint`, `release`, `complete`, `takeover`, `events`; readable output, `--json`, and files/stdin for long input.
+- Fresh minimal schema uses SQLite user_version 2. Explicit initialization; opening absent/old/unknown databases fails without mutation. No migration or deployed database is required.
 
-## Implementation
+The service coordinates declared work cooperatively. It cannot prevent direct filesystem/Git edits or prove that reported progress is true. Project identity comes from explicit mappings, not directory names or Git remote inference.
 
-**Service and storage**
+## Acceptance
 
-- Use Rust, Axum, and SQLite, following the existing project’s implementation patterns. Provide a Python standard-library CLI.
-- Deploy beside the authoritative agent-memory host as a separate systemd service, bound to loopback and exposed privately through Tailscale.
-- Store projects, approved plans, tasks, dependencies, sessions, ownership leases, resource reservations, review results, and an append-only event history.
-- Assign stable project IDs. Explicitly map local checkouts and worktrees to those IDs so different machine paths address the same project.
-- Give every session a unique identity containing provider, machine, and an optional native chat identifier. Provider names alone never identify an owner.
+- Simultaneous claims produce one owner; overlapping paths fail atomically, disjoint paths proceed concurrently.
+- Owner-only writes, revision conflicts, idempotent retries, and separate credential-bound identities are enforced.
+- Reads do not refresh ownership. Stale work remains held; takeover requires another actor, stale state, reason, and expected revision.
+- A stale original owner may checkpoint normally before takeover; superseded owners cannot update afterward.
+- Restart preserves tickets, owners, progress/blockers, history, and retry responses; outages fail explicitly.
+- Separate clones/worktrees map to the same project; context answers who owns what, progress/blockers, and freshness.
 
-**Task and ownership rules**
-
-- Use the lifecycle `proposed → ready → working → review → ready_to_merge → integrating → done`, with cancellation supported.
-- Represent blockers and recovery requirements separately, preserving the task’s delivery stage.
-- Record task purpose, acceptance criteria, approved-plan reference, priority, dependencies, declared scope, owner, handoff, and evidence.
-- Reject dependency cycles. List executable tasks by priority, then creation order, excluding unmet dependencies and conflicting reservations.
-- Acquire task ownership and required reservations in one transaction. Support repository-relative file/directory reservations and named resources such as a hardware board or deployment target.
-- Use 30-minute ownership leases. Agents renew at checkpoints and before editing; a small command wrapper renews during long builds or tests.
-- On expiry, mark recovery required and retain the conflict hold. The coordinator inspects the workspace and handoff before resuming, transferring, or abandoning the work.
-- Reject updates from superseded owners. Use task revisions and idempotency keys to prevent lost updates and duplicate actions after retries.
-
-**Agent interface**
-
-Provide one versioned HTTP API and matching CLI commands for:
-
-| Capability | CLI surface |
-|---|---|
-| Join a project and register a session | `project`, `session` |
-| Get a compact startup/resume briefing | `context` |
-| Propose and approve bounded work | `plan`, `approve` |
-| Find and own executable work | `ready`, `claim`, `renew` |
-| Record progress and dependencies | `checkpoint`, `block`, `handoff` |
-| Submit and review a commit | `submit`, `review` |
-| Coordinate integration and completion | `integrate`, `complete` |
-| Inspect activity and recover interrupted work | `status`, `events`, `recover` |
-
-- Support readable text and `--json`; accept longer content through files or stdin.
-- Return structured conflict errors identifying the conflicting task, owner, and resource.
-- Separate worker credentials from coordinator capabilities. Workers cannot approve scope, override ownership, or declare integration complete.
-- Supply one shared workflow instruction document for all three agent tools. Require checking context at task start, after context replacement, and before resuming edits.
-- Keep task discussions and addressed questions in the task’s event stream. Agents read updates during active turns.
-
-The service enforces its records and permissions. File reservations remain cooperative: direct filesystem edits or Git operations outside the workflow cannot be prevented by the central service.
-
-## Verification and first deployment
-
-Test against temporary databases:
-
-- Simultaneous claims produce exactly one owner; overlapping reservations fail atomically.
-- Disjoint work proceeds concurrently; dependencies and approval boundaries are enforced.
-- Expired or transferred owners cannot update tasks; interrupted work remains held for recovery.
-- Retried requests do not create duplicate tasks or transitions.
-- Review approval becomes invalid when the submitted commit changes.
-- Only the designated coordinator can integrate; only one integration occurs per project at a time.
-- Service restarts preserve ownership, checkpoints, and history.
-- Service outages produce explicit failures without creating a local competing queue.
-- Separate clones and worktrees resolve to the same registered project.
-
-Pilot on one project using active Codex, Claude, and DeepSeek sessions: approve a small plan, claim concurrent tasks, deliberately attempt a conflicting claim, interrupt one session, recover it, review the changes, and integrate serially.
-
-Acceptance requires a clear CLI answer to: **what is approved, who owns each task, what is blocked, what needs review, and what evidence supports completion?**
-
-## Defaults and boundaries
-
-- One designated coordinator session per project.
-- Independent review means a different session; another provider is optional.
-- Git commands remain with the agents and their existing tools. The service records evidence; it does not independently prove reported test results.
-- No dashboard, MCP adapter, model runner, autonomous dispatcher, or Jira integration in the first version.
-- Existing work is registered explicitly during the pilot; historical chats are not bulk-imported.
+No plans/approvals, coordinator roles, priorities, dependencies, reviews, integration slots, evidence gates, named resources, leases/renewal, command wrapper, model runner, dashboard, or compatibility stubs remain in the current product. Git and agent startup stay with existing tools. Deployment and a real active-session pilot require their own verified operational evidence.
