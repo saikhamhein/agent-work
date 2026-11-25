@@ -29,7 +29,7 @@ Independent reviewer `01a210bc-31d8-7d10-942d-a52106ffb720`: **9/10, no actionab
 
 Helper/config cleanup previously checked role-free single/three-session generation, unique token/session pairs, matching hashes, 0700/0600 modes, no secret output/overwrite, input/URL restrictions, and local links. [Scope-change journal](../journal/2026-11-25-scope-change.md) records the product reduction.
 
-## Remaining operations
+## Deployment and operations
 
 The private repository is pushed to [saikhamhein/agent-work](https://github.com/saikhamhein/agent-work). The shared skill is tracked at `skill/agent-work/SKILL.md`. The earlier one-off `/tmp/deploy-agent-work-sai-rog.py` is superseded by the reusable tracked `deploy/install.py`; use the [deployment runbook](deployment.md) for its inputs and commands.
 
@@ -39,4 +39,14 @@ Installer/helper validation: all 10 `tests/test_install.py` checks passed with r
 
 The real read-only installer preflight passed on `sai-rog` at commit `d5487f6`, using private ignored specifications at `.deployment/sessions.json`, the two actual Codex chat IDs, client user `sai`, backend port 8790 and `https://sai-rog.tail8d2936.ts.net:8791`. It generated no credentials or installation state. The release binary still matches SHA256 `c4cf2d6d78a452e4897da6c437f126d128c0e6cc6f7ea26afa21bc53e7d9735a`.
 
-No root deployment or actual user configuration changes were performed. On `sai-rog`, sudo requires a locally entered password. Root installation, private live access, backup/restore, and shared visibility with independently active sessions remain unverified. Fresh installations never overwrite existing state; upgrades and adding sessions to an existing service still need explicit operator steps.
+On 2026-11-25 the user ran the tracked root installer successfully on `sai-rog` at **`ab3a0a5d7e55ac86f6205182fc11c7eeb83fbbfa`**. Its report confirms authenticated HTTPS, 401 without a token, service restart and preserved prior Tailscale mappings. Coordinator independently verified:
+
+- `agent-work.service` is enabled, active/running, under dedicated user `agent-work`.
+- The installed binary matches the release SHA256 above; installed shared skill contents match the tracked source.
+- Backend listens only on `127.0.0.1:8790`; authenticated loopback and `https://sai-rog.tail8d2936.ts.net:8791` health return 200 with API version 1; both reject missing tokens with 401.
+- This chat's client config is owned by `sai` with mode 0600; its config/session directories have mode 0700.
+- Existing agent-memory user service remains active, and its HTTPS 8787 mapping is unchanged.
+- Actual root chat registered as session `0712096e-8a05-4834-a690-85ae82a27fad`; stable project `08278f8d-469e-4085-872d-94d3f7880e15` maps this checkout. Deployment-verification task: `70d8f13b-9abe-4d79-a577-d9d9b510ae38`.
+- Two actual Codex chats completed the live visibility pilot using distinct credentials. CLI chat `01a210a6-84fc-75f1-8209-3b96e81605dd` saw the root ticket/owner/paths, reported its duplicate claim rejected with `invalid_state`, and created/claimed/checkpointed/completed disjoint ticket `6236eb10-f762-4e4a-a493-c4e5fbdaefce`. Coordinator independently reread context/events: root ownership stayed at revision 2; the second ticket was done at revision 4 with the second session's identity, and events 7–10 recorded its lifecycle. Latest event cursor at that check: 10.
+
+The deployed database's snapshot/restore drill, access from a separate machine, and actual Claude/DeepSeek usage remain unverified. Fresh installations never overwrite existing state; upgrades and adding sessions to an existing service still need explicit operator steps.

@@ -1,6 +1,6 @@
 # Private deployment
 
-The reusable installer is tracked at [`deploy/install.py`](../deploy/install.py). Use the same script on each Linux/systemd host with that host's endpoint and session specifications. No deployment script needs to be recreated. Deployment remains unverified until the root installation and live checks succeed; see [current status](status.md).
+The reusable installer is tracked at [`deploy/install.py`](../deploy/install.py). Use the same script on each Linux/systemd host with that host's endpoint and session specifications. No deployment script needs to be recreated. The initial `sai-rog` installation is active; see [current status](status.md) for the installed revision and verification.
 
 ## Separate layout
 
@@ -84,4 +84,4 @@ PY
 
 Keep a checked snapshot, matching binary/schema revision, and separately protected config. A failed partial snapshot is unusable.
 
-For restore: stop agent-work, preserve the current database and all sidecars offline, then restore a checked snapshot into an empty location with correct ownership. Start a compatible binary, check context/history, and reconcile external work: a snapshot loses later events and may restore previous ownership. Do not overwrite an open database or clear an unknown owner's work. A temporary restore drill and real active-session visibility check remain pending until recorded in status.
+For restore: stop agent-work, preserve the current database and all sidecars offline, then restore a checked snapshot into an empty location with correct ownership. Start a compatible binary, check context/history, and reconcile external work: a snapshot loses later events and may restore previous ownership. Do not overwrite an open database or clear an unknown owner's work. The deployed database's snapshot/restore drill remains pending; follow the operational evidence in status.

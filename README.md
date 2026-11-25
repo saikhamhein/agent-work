@@ -10,7 +10,7 @@ All sessions have the same permissions. The board does not start, wake, message,
 
 Agents use the [shared skill](skill/agent-work/SKILL.md), which runs the CLI with a separate private config for each active chat. Registered projects should reference the skill in their agent instructions so checks happen at task start and after interruption. See [agent setup](docs/agent-workflow.md).
 
-Status: the reduced implementation is locally verified and independently reviewed. The [current handoff](docs/status.md) records the exact candidate, 48 passing tests, review verdict, and remaining operational checks. Examples follow the [minimal API contract](docs/api-contract.md); deployment and the real-session pilot remain unverified.
+Status: deployed on `sai-rog` with a private HTTPS API, installed CLI and shared skill. The [current handoff](docs/status.md) records the installed revision, verification, 48 product tests and remaining operational checks. Examples follow the [minimal API contract](docs/api-contract.md).
 
 ## Local setup
 
@@ -63,7 +63,7 @@ Ownership remains until release/completion/takeover. After 1800 seconds without 
 
 ## Operations and checks
 
-[Deployment notes](docs/deployment.md) describe the tracked, reusable [`deploy/install.py`](deploy/install.py) installer, a separate loopback service, private Tailscale access, and SQLite snapshots. Supply each host's endpoint and session file; the installer provides a read-only preflight and refuses existing data. No deployment or real active-session pilot has been performed for this scope.
+[Deployment notes](docs/deployment.md) describe the tracked, reusable [`deploy/install.py`](deploy/install.py) installer, a separate loopback service, private Tailscale access, and SQLite snapshots. Supply each host's endpoint and session file; the installer provides a read-only preflight and refuses existing data. The initial deployment uses `https://sai-rog.tail8d2936.ts.net:8791`; API access requires an assigned session credential.
 
 Run only the suites relevant to a change; final integrated commands/results belong in the handoff:
 
