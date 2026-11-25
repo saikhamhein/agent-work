@@ -1,6 +1,6 @@
 # Architecture and decisions
 
-Status: bootstrap contract, 2026-11-25. Backend, client, and verification remain to be implemented. Nothing has been deployed or piloted.
+Status: 2026-11-25. Backend, CLI, and independent acceptance tests are integrated locally. Exact verification evidence is in `coordinator-state.md`; production deployment and the active three-provider pilot remain outstanding.
 
 ```text
 Codex / Claude / DeepSeek active sessions
@@ -22,4 +22,4 @@ Reservations use lexical repository-relative component normalization and project
 
 The initial operational target is a separate systemd service beside authoritative agent-memory, loopback-bound and privately exposed through Tailscale. Deployment configuration, operator credentials, remote publication, active multi-provider pilot, and first deployment approval remain separate work. No model runner, dispatcher, dashboard, MCP adapter, or Jira integration is in v1.
 
-Implementation handoff: public Rust entrypoints and wire behavior are in `api-contract.md`. Backend owns `src/`; CLI owns `client/`; QA owns `tests/`; architect owns `docs/`. Contract drift must be resolved explicitly and documented before acceptance.
+Implementation boundary: public Rust entrypoints and wire behavior are in `api-contract.md`. Backend owns `src/`; CLI owns `client/`; QA owns `tests/`; architect owns documentation, deployment templates, and provisioning helpers. Contract drift must be resolved explicitly and documented before acceptance.

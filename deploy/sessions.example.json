@@ -1,0 +1,5 @@
+[
+  {"name":"codex-coordinator","provider":"codex","machine":"REPLACE_MACHINE","coordinator":true},
+  {"name":"claude-worker","provider":"claude","machine":"REPLACE_MACHINE","coordinator":false},
+  {"name":"deepseek-worker","provider":"deepseek","machine":"REPLACE_MACHINE","coordinator":false}
+]
