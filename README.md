@@ -14,7 +14,7 @@ active agent sessions → CLI → private HTTP service → SQLite + event histor
 | What needs review or recovery? | `context`, `status --stage review` |
 | What supports completion? | `status --task ID`, `events --task ID` |
 
-Status: implementation and acceptance verification are in progress. Production deployment and the active three-provider pilot have not been performed. Current evidence and team state live in [coordinator state](docs/coordinator-state.md).
+Status: the local implementation is built and independently reviewed at `56e4e8e`, with no remaining actionable findings. Latest per-suite results total 77 passing tests at the recorded revisions. [Verification](docs/verification.md) records exact revisions, evidence, and remaining gates; [coordinator state](docs/coordinator-state.md) records ownership. Production deployment, restore drill, and the active three-provider pilot remain pending.
 
 ## Build and local setup
 
@@ -25,7 +25,8 @@ cargo build --release --locked
 cargo fmt --check
 cargo test --locked
 python3 -m unittest discover -s client/tests -v
-python3 -m unittest discover -s tests -p 'test_*.py' -v
+AGENT_WORK_SERVER="$PWD/target/release/agent-work-server" PYTHONWARNINGS=error::ResourceWarning \
+  python3 -m unittest discover -s tests -p 'test_*.py' -v
 python3 client/agent_work.py --help
 ```
 
@@ -48,7 +49,7 @@ The helper refuses an existing output directory, creates mode-0700 directories a
 
 ## Register and approve work
 
-The following CLI syntax was checked against the integrated client's help/source. The complete live service workflow remains subject to the recorded acceptance checks and manual pilot.
+The following CLI syntax was checked against the integrated client's help/source and temporary service smoke. Automated real-server workflows are a local simulation; the actual active-provider pilot remains pending.
 
 ```sh
 python3 client/agent_work.py --config "$aw_demo_dir/config/codex-coordinator.json" \

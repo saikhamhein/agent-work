@@ -2,6 +2,8 @@
 
 Status: templates/runbook only; no production installation, Tailscale change, restore drill, or deployed pilot has been performed. First deployment requires review of the concrete build, tests, configuration, and target host before approval.
 
+The recorded [2026-11-25 target preflight](verification.md#read-only-target-preflight) identifies the existing service/mapping and proposed separate endpoint. Recheck it before deployment; local implementation review is complete, and first-deployment approval remains pending.
+
 ## Layout and preflight
 
 | Item | Separate agent-work location |

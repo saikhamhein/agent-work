@@ -1,6 +1,6 @@
 # Architecture and decisions
 
-Status: 2026-11-25. Backend, CLI, and independent acceptance tests are integrated locally. Exact verification evidence is in `coordinator-state.md`; production deployment and the active three-provider pilot remain outstanding.
+Status: 2026-11-25. Backend, CLI, and independent acceptance tests are integrated locally. Exact results and resolved review history are in `verification.md`; production deployment and the active three-provider pilot remain outstanding.
 
 ```text
 Codex / Claude / DeepSeek active sessions
