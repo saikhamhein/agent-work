@@ -1,49 +1,61 @@
-//! Bootstrap types. Backend implementation owns this file after bootstrap.
-use serde::Deserialize;
-use std::{
-    net::SocketAddr,
-    path::{Path, PathBuf},
-};
+//! Authoritative coordination service. No local queue or Git operations.
+mod api;
+mod auth;
+mod config;
+mod model;
+mod mutations;
+mod store;
+pub use api::router;
+pub use config::{Config, Token};
+pub use store::Store;
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Config {
-    pub listen: SocketAddr,
-    pub database: PathBuf,
-    pub tokens: Vec<Token>,
+use serde_json::{Value, json};
+#[derive(Debug)]
+pub(crate) struct Error {
+    pub status: u16,
+    pub code: &'static str,
+    pub message: String,
+    pub details: Value,
 }
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Token {
-    pub name: String,
-    pub sha256: String,
-    pub session_id: String,
-    pub coordinator: bool,
+pub(crate) type Result<T> = std::result::Result<T, Error>;
+impl Error {
+    pub fn new(status: u16, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+            details: json!({}),
+        }
+    }
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::new(400, "invalid_request", message)
+    }
+    pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(409, code, message)
+    }
+    pub fn forbidden() -> Self {
+        Self::new(403, "forbidden", "This session cannot perform this action")
+    }
+    pub fn not_found() -> Self {
+        Self::new(404, "not_found", "Object not found")
+    }
+    pub fn body(&self) -> Value {
+        json!({"error":{"code":self.code,"message":self.message,"details":self.details}})
+    }
+    pub fn internal() -> Self {
+        Self::new(500, "internal_error", "Internal storage error")
+    }
 }
-
-impl Config {
-    pub fn load(path: &Path) -> anyhow::Result<Self> {
-        Ok(toml::from_str(&std::fs::read_to_string(path)?)?)
+impl From<rusqlite::Error> for Error {
+    fn from(_: rusqlite::Error) -> Self {
+        Self::internal()
+    }
+}
+impl From<serde_json::Error> for Error {
+    fn from(_: serde_json::Error) -> Self {
+        Self::internal()
     }
 }
 
-/// Backend must implement explicit initialization, opening, schema, and transactions.
-#[derive(Clone, Debug)]
-pub struct Store {
-    pub database: PathBuf,
-}
-
-impl Store {
-    pub fn init(_path: &Path) -> anyhow::Result<()> {
-        anyhow::bail!("bootstrap only: database initialization is not implemented")
-    }
-    pub fn open(_path: &Path) -> anyhow::Result<Self> {
-        anyhow::bail!("bootstrap only: database access is not implemented")
-    }
-}
-
-/// Contract entrypoint; backend replaces the bootstrap router.
-pub fn router(_config: Config, _store: Store) -> axum::Router {
-    axum::Router::new()
-}
+#[cfg(test)]
+mod tests;
