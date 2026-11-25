@@ -2,6 +2,8 @@
 
 Status: 2026-11-25. Backend, CLI, and independent acceptance tests are integrated locally. Exact results and resolved review history are in `verification.md`; production deployment and the active three-provider pilot remain outstanding.
 
+The primary user scenario is shared work visibility: an agent records what it is working on so other agents can check ownership before starting overlapping work. Updates are retrieved by active agents through the CLI. A ticket does not wake a chat, push a message, or dispatch an agent. See the [user clarification](../journal/2026-11-25-coordinator-ticket-intent.md).
+
 ```text
 Codex / Claude / DeepSeek active sessions
        | Python standard-library CLI + unique bearer credential per session

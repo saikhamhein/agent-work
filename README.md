@@ -2,6 +2,8 @@
 
 Agent Work gives active Codex, Claude, and DeepSeek sessions one approved work queue. A Rust/Axum service owns SQLite; a Python standard-library CLI reads and updates it.
 
+Its primary use is to let agents see that someone is already working on a task. Each agent checks the shared board before starting work, records its claim and progress, and reads other agents' updates when it next checks. Tickets do not wake chats or deliver unsolicited messages; visibility depends on agents reading the board.
+
 ```text
 active agent sessions → CLI → private HTTP service → SQLite + event history
                               one authority
