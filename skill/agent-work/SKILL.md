@@ -1,26 +1,26 @@
 ---
 name: agent-work
-description: Check and record shared ticket ownership when starting or resuming coding work in a project registered with Agent Work. Use to see who is working on overlapping paths, claim a ticket, update progress or blockers, and release or complete work through the CLI.
+description: Check shared work ownership before starting or resuming work in a project using Agent Work. Claim tickets, report progress or blockers, and release or complete work through the CLI.
 ---
 
 # Agent Work
 
-Use the installed `agent-work` CLI to read the shared ownership board and record work already authorized by the user. The service does not start, wake, or message agents. Other sessions see updates on their next read.
+Use the installed `agent-work` CLI to share ownership with other active agents. These instructions work with Claude Code, Codex, and DeepSeek Harness. The service does not start or wake agents; they see updates when they read the board.
 
 ## Select this chat's identity
 
-Use the private session config assigned to this chat, always with `--config PATH`. If `AGENT_WORK_CONFIG` is set, use that path. A provisioned Codex chat may instead have `$HOME/.config/agent-work/sessions/$CODEX_THREAD_ID.json`; use it only when it exists and corresponds to this chat. Claude and DeepSeek use their own assigned config paths.
+Use the private session config assigned to this chat, always with `--config PATH`. Use `AGENT_WORK_CONFIG` when set, or the config path supplied by the operator. The same config format and commands work for all three agents.
 
 Never borrow another chat's config or silently use a shared default identity. If no config has been provisioned, report that setup is required; the skill cannot create credentials. Keep tokens out of prompts, logs, Git, and shell arguments.
 
-Register the assigned identity once with `session register --provider PROVIDER --native-chat-id CHAT_ID`. Use the actual provider/chat identifiers. A missing native chat ID may be omitted. Every active chat needs a different credential-bound session; all sessions have equal permissions.
+Register once with `session register --provider PROVIDER`, using `codex`, `claude`, or `deepseek` as appropriate. Add `--native-chat-id CHAT_ID` when the actual ID is known. Each active chat uses a different credential-bound session; all sessions have equal permissions.
 
 ## Check, claim, and update
 
-1. Run `context` at task start, after context replacement, and before resuming edits. The CLI resolves the current checkout's explicit project mapping; use `--project PROJECT_ID` when assigned. If unmapped, get the correct stable project ID and explicitly `project map --path CHECKOUT_ROOT`; do not infer a project from its directory name.
-2. Inspect owners, declared paths, summaries, blockers, and freshness. Reuse this session's existing ticket when resuming the same work. For new work, `task create --title TITLE --paths PATH` creates an open ticket; repeat `--paths` as needed. Paths are repository-relative; an empty path list provides visibility but no overlap protection. An optional `--workspace TEXT` records where work lives.
+1. Run `context` at task start, after context replacement, and before resuming edits. Use the checkout's registered project mapping or the assigned `--project PROJECT_ID`. If unmapped, get the correct project ID and explicitly `project map --path CHECKOUT_ROOT`.
+2. Inspect owners, paths, progress, blockers, and freshness. Reuse this chat's existing ticket when resuming. Otherwise `task create --title TITLE --paths PATH` creates an open ticket; repeat `--paths` for repository-relative paths. Empty paths provide visibility without overlap protection.
 3. `claim TASK_ID` must succeed before editing declared paths. On conflict, read the holding ticket and report or choose separate authorized work. Ticket fields do not authorize changes outside the user's request.
-4. Record meaningful progress with `checkpoint TASK_ID --summary TEXT`, optionally `--blocker TEXT`. Checkpoints refresh owner last-seen; reads do not. Read `events --after CURSOR` during active work and retain the returned cursor in handoffs.
+4. Record progress with `checkpoint TASK_ID --summary TEXT`, optionally `--blocker TEXT`. Checkpoints refresh owner last-seen; reads do not. Read `events --after CURSOR` to see others' updates.
 5. Finish with `complete TASK_ID --summary TEXT`, or `release TASK_ID --reason TEXT` when handing work back. This releases the path hold; completion requires no Git/review/approval pipeline.
 
 Use `--json` for machine-readable responses and `--file PATH` or `--file -` for longer JSON inputs. Use `agent-work ACTION --help` for exact flags. Example, with this chat's config:

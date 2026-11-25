@@ -227,7 +227,7 @@ def main():
     parser.add_argument('--listen-port', type=int, default=8790)
     parser.add_argument('--expected-commit', required=True)
     parser.add_argument('--binary-sha256', required=True)
-    parser.add_argument('--install-skills', action='store_true', help='Link shared skill into the client user\'s Codex and Claude skill directories')
+    parser.add_argument('--install-skills', action='store_true', help='Link one shared skill for Codex, Claude Code and DeepSeek Harness')
     parser.add_argument('--check-only', action='store_true', help='Validate prerequisites without creating accounts, credentials, or files')
     args = parser.parse_args()
     if not args.check_only:

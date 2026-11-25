@@ -27,7 +27,7 @@ sha256sum target/release/agent-work-server
 cp deploy/sessions.example.json "$HOME/agent-work-sessions.json"
 ```
 
-Edit that session file with the actual agents' provider and machine labels. Each item requires `name`, `provider`, and `machine`; optional `native_chat_id` records the real chat identifier as metadata. For a Codex chat, use its actual chat ID as `name` too, so the skill finds `sessions/$CODEX_THREAD_ID.json`. A session specification contains no generated tokens. Keep host-specific specifications and generated credentials outside tracked files.
+Edit that session file with the actual agents' provider and machine labels. Each item requires `name`, `provider`, and `machine`; optional `native_chat_id` records the real chat identifier as metadata. Use a distinct name for each active chat, then give that chat its generated `sessions/NAME.json` path through `AGENT_WORK_CONFIG` or task instructions. A session specification contains no generated tokens. Keep host-specific specifications and generated credentials outside tracked files.
 
 Run the tracked installer from the selected checkout, substituting the reviewed commit, built binary hash, ordinary username, and this node's Tailscale DNS URL. The backend port defaults to 8790; `--listen-port` changes it. The HTTPS port comes from `--url` and defaults to 443 when omitted.
 
@@ -43,7 +43,7 @@ Preflight checks inputs, the clean source commit/binary, existing paths/account/
 
 For an authorized installation, run **the same command with `sudo python3` and remove `--check-only`**. The installer generates unique private credentials, installs the server/CLI/skill and hardened unit, initializes a fresh database, starts the service, adds only the new private endpoint, and checks authenticated HTTPS, missing-token rejection, preserved mappings, and service restart. It prints a report without tokens and records it in `/var/lib/agent-work/deployment.json`.
 
-`--install-skills` also links the shared skill into the specified user's `.agents/skills/agent-work` and `.claude/skills/agent-work`. It does not register chats, create projects/tickets, or map repositories; each agent follows [agent setup](agent-workflow.md) using its own config. Distribute only each session's own JSON to remote clients, privately.
+`--install-skills` links the shared skill into the specified user's `.agents/skills/agent-work` (Codex and DeepSeek Harness) and `.claude/skills/agent-work` (Claude Code). It does not register chats, create projects/tickets, or map repositories; each agent follows [agent setup](agent-workflow.md) using its own config. Distribute only each session's own JSON to remote clients, privately.
 
 This is a **fresh-install command**, reusable on new machines. It refuses existing installations, accounts, databases, credentials, and skill links. To restart an existing installation, use `sudo systemctl restart agent-work`; do not regenerate credentials or run `init` again. After a partial failure, inspect the reported state and finish or repair it explicitly; do not delete an existing store to force a rerun. In-place upgrades and schema migration are not automated. Minimal schema version 2 rejects old/unknown stores without changing them.
 
