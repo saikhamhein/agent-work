@@ -169,6 +169,30 @@ class SystemRetirementSafety(unittest.TestCase):
             self.validate()
         self.assertEqual(self.commands, [])
 
+    def test_timestamped_config_backup_is_recognized_and_retired(self):
+        backup = self.layout['config'] / 'server.toml.backup-20261125T083000Z-e3e58e7b'
+        backup.write_text('superseded config')
+        self.validate()
+        MOVE.retire(self.layout, self.operator, self.execute)
+        self.assertEqual(MOVE.fingerprint(self.destination), self.expected)
+        self.assertFalse(backup.exists())
+
+    def test_config_backup_lookalikes_and_unsafe_types_are_refused(self):
+        backup = self.layout['config'] / 'server.toml.backup-unknown'
+        backup.write_text('unrecognized')
+        with self.assertRaisesRegex(ValueError, 'Unrecognized content'):
+            self.validate()
+        backup.unlink()
+        backup = self.layout['config'] / 'server.toml.backup-20261125T083000Z-e3e58e7b'
+        backup.mkdir()
+        with self.assertRaisesRegex(ValueError, 'Expected installed config file'):
+            self.validate()
+        backup.rmdir()
+        backup.symlink_to(self.database)
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            self.validate()
+        self.assertEqual(self.commands, [])
+
     def test_unrelated_discovery_links_remain_untouched(self):
         self.validate()
         unrelated = self.home / '.agents/skills/agent-work'

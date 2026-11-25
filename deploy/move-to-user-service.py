@@ -92,7 +92,13 @@ def validate_layout(layout, root_uid, service_uid):
     require(layout['unit'].read_text() == LEGACY_UNIT, 'System service differs from the known installation')
     checked_tree(layout['library'], {'agent_work.py'}, root_uid)
     checked_tree(layout['shared'], {'skill', 'skill/agent-work', 'skill/agent-work/SKILL.md'}, root_uid)
-    checked_tree(layout['config'], {'server.toml'}, root_uid)
+    config = layout['config']
+    require(config.is_dir() and not config.is_symlink(), f'Expected directory: {config}')
+    config_names = {'server.toml'} | {path.name for path in config.iterdir()
+        if re.fullmatch(r'server\.toml\.backup-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}', path.name)}
+    checked_tree(config, config_names, root_uid)
+    for name in config_names:
+        require((config / name).is_file(), f'Expected installed config file: {config / name}')
     for path in (layout['library'] / 'agent_work.py', layout['shared'] / 'skill/agent-work/SKILL.md',
                  layout['config'] / 'server.toml'):
         require(path.is_file(), f'Expected installed file: {path}')

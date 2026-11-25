@@ -17,7 +17,7 @@ Coordinator observed these checks against the current auth implementation:
 | Python CLI tests | 27 passed |
 | Client installer tests | 7 passed |
 | User installer/provisioning tests | 17 passed |
-| Cleanup/snapshot/helper tests | 10 passed |
+| Cleanup/snapshot/helper tests | 12 passed |
 | Release build | Passed |
 | Real release-server CLI scenarios | 4 passed |
 
@@ -35,7 +35,7 @@ The old **system** service remains active on `sai-rog` at source `ab3a0a5d7e55ac
 
 Its private endpoint is `https://sai-rog.tail8d2936.ts.net:8791`, forwarding to `127.0.0.1:8790`. The earlier deployment verified authenticated health, 401 without a token, restart, shared ownership across two actual Codex chats and unchanged agent-memory user service/HTTPS 8787 mapping. The office laptop later connected successfully with the old client; its completed setup ticket is recorded in board history.
 
-The user will run the one-time sudo cleanup; subsequent installation and operation use ordinary-user commands. Follow the tracked [deployment runbook](deployment.md). Cleanup copies and verifies the existing database before removing the earlier system installation, and leaves Tailscale unchanged. User installation then creates fresh machine credentials. Office client updates use `ssh sai-latitude-5550` and must preserve the uncommitted documents/journal in `/home/sai/probe/agent-work`.
+The first cleanup attempt refused a timestamped server-config backup before stopping the service. That known backup format is now accepted with the same owner/type checks; the old system service is still active. The user will run the corrected one-time sudo cleanup; subsequent installation and operation use ordinary-user commands. Follow the tracked [deployment runbook](deployment.md). Cleanup copies and verifies the existing database before removing the earlier system installation, and leaves Tailscale unchanged. User installation then creates fresh machine credentials. Office client updates use `ssh sai-latitude-5550` and must preserve the uncommitted documents/journal in `/home/sai/probe/agent-work`.
 
 Stable project ID: `08278f8d-469e-4085-872d-94d3f7880e15`. Current root ownership ID: `0712096e-8a05-4834-a690-85ae82a27fad`. Machine-auth work ticket: `19d223e7-6e1b-42a6-a3f5-da3923f8cd52`.
 
