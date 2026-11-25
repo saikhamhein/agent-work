@@ -1,0 +1,12 @@
+/target/
+__pycache__/
+*.py[cod]
+.venv/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.secret
+/config.local.toml
+/client.local.json
+.DS_Store
