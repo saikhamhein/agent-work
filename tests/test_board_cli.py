@@ -1,0 +1,249 @@
+"""Small real-server/CLI test for shared ownership visibility, using temporary state.
+
+Run: python3 -m unittest discover -s tests -p 'test_board_cli.py' -v
+The fixture builds the local server once; no real user configuration is used.
+Optional AGENT_WORK_SERVER/AGENT_WORK_CLI select explicit executable paths.
+"""
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVER = Path(os.environ.get('AGENT_WORK_SERVER', ROOT / 'target/debug/agent-work-server')).resolve()
+CLI = Path(os.environ.get('AGENT_WORK_CLI', ROOT / 'client/agent-work')).resolve()
+
+
+class BoardCLI(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if 'AGENT_WORK_SERVER' not in os.environ:
+            result = subprocess.run(['cargo', 'build', '--quiet', '--bin', 'agent-work-server'],
+                                    cwd=ROOT, capture_output=True, text=True, timeout=120)
+            if result.returncode:
+                raise AssertionError('Server build failed:\n' + result.stderr)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='ownership-board-qa-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.db = self.root / 'board.sqlite'
+        self.log = self.root / 'server.log'
+        self.config = self.root / 'server.toml'
+        self.process = None
+        self.project = None
+        self.tokens = {actor: secrets.token_urlsafe(32) for actor in ('a', 'b')}
+        self.ids = {actor: str(uuid.uuid4()) for actor in self.tokens}
+        self.clients = {}
+        with socket.socket() as reserved:
+            reserved.bind(('127.0.0.1', 0))
+            port = reserved.getsockname()[1]
+        self.url = f'http://127.0.0.1:{port}'
+        config = [f'listen = "127.0.0.1:{port}"', f'database = {json.dumps(str(self.db))}']
+        for actor, token in self.tokens.items():
+            config += ['[[tokens]]', f'name = "qa-{actor}"',
+                       f'sha256 = "{hashlib.sha256(token.encode()).hexdigest()}"',
+                       f'session_id = "{self.ids[actor]}"']
+            home = self.root / 'clients' / actor
+            home.mkdir(parents=True, mode=0o700)
+            client = home / 'client.json'
+            client.write_text(json.dumps({'url': self.url, 'token': token,
+                                          'session_id': self.ids[actor], 'machine': 'qa-local'}))
+            client.chmod(0o600)
+            self.clients[actor] = client
+        self.config.write_text('\n'.join(config) + '\n')
+        self.config.chmod(0o600)
+        self.addCleanup(self.stop)
+        self.server_command('init', '--database', str(self.db))
+        self.server_command('check', '--config', str(self.config))
+        self.start()
+        for actor in self.tokens:
+            registered = self.call(actor, 'session', 'register', '--provider', 'codex',
+                                   '--native-chat-id', f'local-simulation:{actor}')
+            self.assertEqual(registered['id'], self.ids[actor])
+        self.project = self.call('a', 'project', 'create', '--name', 'Shared ownership QA')
+
+    def safe(self, text):
+        for token in self.tokens.values():
+            text = text.replace(token, '[redacted]')
+        return text
+
+    def server_command(self, *args):
+        result = subprocess.run([str(SERVER), *args], cwd=self.root,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, self.safe(result.stdout + result.stderr))
+
+    def start(self):
+        with self.log.open('ab') as output:
+            self.process = subprocess.Popen([str(SERVER), 'serve', '--config', str(self.config)],
+                                            cwd=self.root, stdout=output, stderr=output)
+        deadline = time.monotonic() + 5
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                self.fail('Server exited: ' + self.safe(self.log.read_text()))
+            request = urllib.request.Request(self.url + '/v1/health', headers={
+                'Authorization': 'Bearer ' + self.tokens['a']})
+            try:
+                with opener.open(request, timeout=0.2) as response:
+                    self.assertEqual(json.load(response), {'status': 'ok', 'api_version': 1})
+                    return
+            except (OSError, urllib.error.URLError):
+                time.sleep(0.025)
+        self.fail('Server startup timed out: ' + self.safe(self.log.read_text()))
+
+    def stop(self):
+        if self.process is None:
+            return
+        process, self.process = self.process, None
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+                self.fail('Server did not shut down on SIGTERM')
+        self.assertEqual(process.returncode, 0, self.safe(self.log.read_text()))
+
+    def invoke(self, actor, *args, body=None, readable=False):
+        command = [sys.executable, str(CLI), '--config', str(self.clients[actor])]
+        if not readable:
+            command += ['--json']
+        if self.project:
+            command += ['--project', self.project['id']]
+        command += list(args)
+        if body is not None:
+            command += ['--file', '-']
+        env = dict(os.environ, HOME=str(self.clients[actor].parent),
+                   XDG_CONFIG_HOME=str(self.clients[actor].parent / 'config'),
+                   PYTHONDONTWRITEBYTECODE='1')
+        result = subprocess.run(command, cwd=self.root, env=env, input=None if body is None else json.dumps(body),
+                                capture_output=True, text=True, timeout=10)
+        self.assertFalse(any(token in result.stdout + result.stderr for token in self.tokens.values()),
+                         'Secret leaked; output suppressed')
+        return result
+
+    def call(self, actor, *args, body=None, error=None):
+        result = self.invoke(actor, *args, body=body)
+        try:
+            value = json.loads(result.stdout)
+        except ValueError:
+            self.fail(f'CLI exit {result.returncode} did not return JSON: ' + self.safe(result.stdout + result.stderr))
+        if error:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(value['error']['code'], error, self.safe(str(value)))
+        else:
+            self.assertEqual(result.returncode, 0, self.safe(result.stdout + result.stderr))
+        return value
+
+    def task(self, title, paths):
+        return self.call('a', 'task', 'create', body={'title': title, 'paths': paths})
+
+    def test_another_agent_sees_owner_progress_conflicts_release_completion_and_restart(self):
+        for name in ('checkout-a', 'checkout-b'):
+            checkout = self.root / name
+            checkout.mkdir()
+            self.call('a', 'project', 'map', '--path', str(checkout))
+            self.assertEqual(self.call('a', 'project', 'resolve', '--path', str(checkout))['id'], self.project['id'])
+        task = self.task('Parser work', ['src/parser'])
+        overlap = self.task('Overlapping work', ['src/parser/a.rs'])
+        separate = self.task('Separate work', ['docs'])
+        owned = self.call('a', 'claim', task['id'], '--workspace', 'optional note')
+        self.assertEqual(owned['status'], 'working')
+        progress = self.call('a', 'checkpoint', task['id'], '--summary', 'Investigating parser',
+                             '--blocker', 'Waiting for an answer')
+        context = self.call('b', 'context')
+        visible = next(t for t in context['tasks'] if t['id'] == task['id'])
+        self.assertEqual(visible, progress)
+        owner = next(s for s in context['sessions'] if s['id'] == visible['owner_session_id'])
+        self.assertEqual(owner['native_chat_id'], 'local-simulation:a')
+        self.assertEqual(owner['provider'], 'codex')
+        self.call('b', 'claim', overlap['id'], error='path_conflict')
+        self.call('b', 'claim', separate['id'])
+        self.call('b', 'checkpoint', task['id'], '--summary', 'Not my task', error='forbidden')
+        for command in ('context', 'status'):
+            text = self.invoke('b', command, readable=True)
+            self.assertEqual(text.returncode, 0, self.safe(text.stderr))
+            for expected in ('Parser work', 'Investigating parser', 'Waiting for an answer', 'src/parser', 'codex', 'qa-local', 'local-simulation:a'):
+                self.assertIn(expected, text.stdout)
+        before = self.call('b', 'context')
+        events = self.call('b', 'events', '--limit', '500')
+        self.stop()
+        self.start()
+        self.assertEqual(self.call('b', 'context'), before)
+        self.assertEqual(self.call('b', 'events', '--limit', '500'), events)
+        opened = self.call('a', 'release', task['id'], '--reason', 'Other agent can continue')
+        self.assertEqual(opened['status'], 'open')
+        self.assertIsNone(opened['owner_session_id'])
+        self.call('b', 'claim', overlap['id'])
+        done = self.call('b', 'complete', overlap['id'], '--summary', 'Finished work')
+        self.assertEqual(done['status'], 'done')
+        self.assertEqual(done['owner_session_id'], self.ids['b'])
+        done_items = self.call('a', 'status', '--status', 'done')['items']
+        self.assertEqual([t['id'] for t in done_items], [overlap['id']])
+        history = self.call('a', 'events', '--task', task['id'])
+        self.assertEqual([e['kind'] for e in history['items']],
+                         ['task.created', 'task.claimed', 'task.checkpointed', 'task.released'])
+        self.assertEqual(self.call('a', 'events', '--after', str(self.call('a', 'events')['next_after']))['items'], [])
+
+    def test_stale_work_stays_owned_until_explicit_takeover_then_old_owner_is_fenced(self):
+        task = self.task('Interrupted work', ['src'])
+        self.call('a', 'claim', task['id'])
+        self.call('b', 'takeover', task['id'], '--reason', 'Fresh owner', error='not_stale')
+        self.stop()
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            with db:
+                data = json.loads(db.execute('SELECT body FROM tasks WHERE id=?', (task['id'],)).fetchone()[0])
+                data['owner_last_seen_at'] = '2000-01-01T00:00:00Z'
+                db.execute('UPDATE tasks SET body=? WHERE id=?', (json.dumps(data), task['id']))
+        self.start()
+        stale = self.call('b', 'status', '--task', task['id'])
+        self.assertTrue(stale['stale'])
+        self.assertEqual(stale['status'], 'working')
+        conflict = self.task('Still held', ['src/file'])
+        self.call('b', 'claim', conflict['id'], error='path_conflict')
+        taken = self.call('b', 'takeover', task['id'], '--reason', 'Inspected old work; continuing')
+        self.assertEqual(taken['owner_session_id'], self.ids['b'])
+        self.assertFalse(taken['stale'])
+        self.call('a', 'checkpoint', task['id'], '--summary', 'Superseded owner', error='forbidden')
+        self.call('a', 'claim', conflict['id'], error='path_conflict')
+        event = self.call('a', 'events', '--task', task['id'])['items'][-1]
+        self.assertEqual(event['kind'], 'task.taken_over')
+        self.assertEqual(event['data']['previous_owner_session_id'], self.ids['a'])
+        files_before = {str(p): p.read_bytes() for p in (self.root / 'clients').rglob('*') if p.is_file()}
+        self.stop()
+        self.call('a', 'context', error='service_unavailable')
+        self.call('b', 'checkpoint', task['id'], '--expected-revision', str(taken['revision']),
+                  '--summary', 'Unavailable', error='service_unavailable')
+        self.assertEqual({str(p): p.read_bytes() for p in (self.root / 'clients').rglob('*') if p.is_file()}, files_before)
+
+
+class RemovedCommands(unittest.TestCase):
+    def test_removed_command_families_have_no_help_or_usage_surface(self):
+        # --help reaches the parser without reading credentials or a live server.
+        # It also distinguishes a removed command from an accepted command with
+        # missing action fields, which could otherwise fail for the wrong reason.
+        for command in ('plan', 'approve', 'renew', 'review', 'integrate', 'recover',
+                        'run', 'dependencies', 'block', 'handoff', 'ready'):
+            with self.subTest(command=command):
+                result = subprocess.run([sys.executable, str(CLI), '--json', command, '--help'],
+                                        capture_output=True, text=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0, f'Removed command {command} still exists')
+                self.assertEqual(json.loads(result.stdout)['error']['code'], 'invalid_request')
+
+
+if __name__ == '__main__':
+    unittest.main()
