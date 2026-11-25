@@ -11,32 +11,25 @@ use std::path::PathBuf;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-const OID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 struct Fixture {
     _dir: TempDir,
     path: PathBuf,
-    app: Router,
     config: Config,
+    app: Router,
     project: String,
 }
 fn config(path: PathBuf) -> Config {
     Config {
         listen: "127.0.0.1:8790".parse().unwrap(),
         database: path,
-        tokens: [
-            ("coord", true),
-            ("author", false),
-            ("reviewer", false),
-            ("other", true),
-        ]
-        .into_iter()
-        .map(|(s, c)| Token {
-            name: s.into(),
-            sha256: format!("{:x}", Sha256::digest(s.as_bytes())),
-            session_id: s.into(),
-            coordinator: c,
-        })
-        .collect(),
+        tokens: ["alice", "bob", "carol", "unregistered"]
+            .into_iter()
+            .map(|id| Token {
+                name: id.into(),
+                sha256: format!("{:x}", Sha256::digest(id.as_bytes())),
+                session_id: id.into(),
+            })
+            .collect(),
     }
 }
 async fn request(
@@ -47,25 +40,24 @@ async fn request(
     body: Value,
     key: Option<&str>,
 ) -> (u16, Value) {
-    let mut builder = Request::builder()
+    let mut req = Request::builder()
         .method(method)
         .uri(path)
         .header("authorization", format!("Bearer {actor}"))
         .header("content-type", "application/json");
-    if let Some(k) = key {
-        builder = builder.header("idempotency-key", k);
+    if let Some(key) = key {
+        req = req.header("idempotency-key", key);
     }
-    let resp = app
+    let response = app
         .clone()
         .oneshot(
-            builder
-                .body(Body::from(serde_json::to_vec(&body).unwrap()))
+            req.body(Body::from(serde_json::to_vec(&body).unwrap()))
                 .unwrap(),
         )
         .await
         .unwrap();
-    let status = resp.status().as_u16();
-    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let status = response.status().as_u16();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 async fn post(app: &Router, actor: &str, path: &str, body: Value) -> (u16, Value) {
@@ -84,6 +76,14 @@ async fn get(app: &Router, actor: &str, path: &str) -> Value {
     assert_eq!(s, 200, "{v}");
     v
 }
+fn ok(result: (u16, Value), status: u16) -> Value {
+    assert_eq!(result.0, status, "{}", result.1);
+    result.1
+}
+fn err(result: (u16, Value), status: u16, code: &str) {
+    assert_eq!(result.0, status, "{}", result.1);
+    assert_eq!(result.1["error"]["code"], code);
+}
 impl Fixture {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -91,53 +91,38 @@ impl Fixture {
         Store::init(&path).unwrap();
         let config = config(path.clone());
         let app = router(config.clone(), Store::open(&path).unwrap());
-        for s in ["coord", "author", "reviewer", "other"] {
-            let (status, value) = post(
-                &app,
-                s,
-                "/v1/sessions",
-                json!({"provider":"codex","machine":s}),
-            )
-            .await;
-            assert_eq!(status, 201, "{value}");
+        for actor in ["alice", "bob", "carol"] {
+            ok(post(&app,actor,"/v1/sessions",json!({"provider":"codex","machine":actor,"native_chat_id":format!("chat:{actor}")})).await,201);
         }
-        let (s, p) = post(&app, "coord", "/v1/projects", json!({"name":"test"})).await;
-        assert_eq!(s, 201, "{p}");
+        let p = ok(
+            post(&app, "alice", "/v1/projects", json!({"name":"shared"})).await,
+            201,
+        );
         Self {
             _dir: dir,
             path,
-            app,
             config,
+            app,
             project: p["id"].as_str().unwrap().into(),
         }
     }
-    async fn plan(&self, tasks: Value, approve: bool) -> Value {
-        let (s,p)=post(&self.app,"author",&format!("/v1/projects/{}/plans",self.project),json!({"title":"plan","scope":"bounded","acceptance_criteria":["passes"],"tasks":tasks})).await;
-        assert_eq!(s, 201, "{p}");
-        if approve {
-            let (s, p) = post(
+    async fn create(&self, paths: Value) -> Value {
+        ok(
+            post(
                 &self.app,
-                "coord",
-                &format!("/v1/plans/{}/approve", p["id"].as_str().unwrap()),
-                json!({"expected_revision":1,"message_ref":"chat:approval"}),
+                "alice",
+                &format!("/v1/projects/{}/tasks", self.project),
+                json!({"title":"work","paths":paths}),
             )
-            .await;
-            assert_eq!(s, 200, "{p}");
-            p
-        } else {
-            p
-        }
+            .await,
+            201,
+        )
     }
-    async fn task(&self, id: &str) -> Value {
-        get(&self.app, "author", &format!("/v1/tasks/{id}")).await
-    }
-    async fn claim(&self, id: &str, actor: &str) -> (u16, Value) {
-        let t = self.task(id).await;
-        post(
+    async fn task(&self, t: &Value) -> Value {
+        get(
             &self.app,
-            actor,
-            &format!("/v1/tasks/{id}/claim"),
-            json!({"expected_revision":t["revision"],"workspace":work(actor,id)}),
+            "alice",
+            &format!("/v1/tasks/{}", t["id"].as_str().unwrap()),
         )
         .await
     }
@@ -151,513 +136,578 @@ impl Fixture {
         )
         .await
     }
-    fn expire(&self, task: &str) {
+    fn stale(&self, t: &Value) {
+        let db = Connection::open(&self.path).unwrap();
+        db.execute("UPDATE tasks SET body=json_set(body,'$.owner_last_seen_at','2000-01-01T00:00:00Z') WHERE id=?1",[t["id"].as_str().unwrap()]).unwrap();
+    }
+    fn stored(&self, t: &Value) -> String {
         Connection::open(&self.path)
             .unwrap()
-            .execute(
-                "UPDATE leases SET expires_at='2000-01-01T00:00:00Z' WHERE task_id=?1",
-                [task],
+            .query_row(
+                "SELECT body FROM tasks WHERE id=?1",
+                [t["id"].as_str().unwrap()],
+                |r| r.get(0),
             )
-            .unwrap();
+            .unwrap()
     }
-}
-fn task(key: &str, resource: &str) -> Value {
-    json!({"key":key,"title":key,"purpose":"test","acceptance_criteria":["passes"],"declared_scope":resource,"resources":[{"kind":"path","value":resource,"mode":"file"}]})
-}
-fn work(actor: &str, id: &str) -> Value {
-    json!({"machine":actor,"path":format!("/tmp/{actor}/{id}"),"branch":"work","base_commit":OID,"current_commit":OID})
-}
-fn code(v: &Value) -> &str {
-    v["error"]["code"].as_str().unwrap()
+    async fn events(&self) -> Value {
+        get(
+            &self.app,
+            "alice",
+            &format!("/v1/projects/{}/events", self.project),
+        )
+        .await
+    }
 }
 
 #[tokio::test]
-async fn independent_review_serial_integration_and_completion() {
+async fn ownership_visibility_progress_release_and_completion() {
     let f = Fixture::new().await;
-    let p = f
-        .plan(json!([task("one", "src/a"), task("two", "src/b")]), true)
-        .await;
-    let mut reviewed = vec![];
-    for id in p["task_ids"].as_array().unwrap() {
-        let id = id.as_str().unwrap();
-        let (s, t) = f.claim(id, "author").await;
-        assert_eq!(s, 200, "{t}");
-        let (s, t) = f
-            .action(
-                "author",
-                &t,
-                "submit",
-                json!({"lease_id":t["lease"]["id"],"commit":OID,"evidence":["tests"]}),
-            )
-            .await;
-        assert_eq!(s, 200, "{t}");
-        let (s, e) = f
-            .action("author", &t, "review/claim", json!({"commit":OID}))
-            .await;
-        assert_eq!(s, 403, "{e}");
-        let (s, t) = f
-            .action("reviewer", &t, "review/claim", json!({"commit":OID}))
-            .await;
-        assert_eq!(s, 200, "{t}");
-        assert_eq!(t["owner_session_id"], "author");
-        assert_eq!(t["lease"]["session_id"], "reviewer");
-        let (s,t)=f.action("reviewer",&t,"review/decide",json!({"lease_id":t["lease"]["id"],"commit":OID,"decision":"approved","summary":"checked","evidence":["review"]})).await;
-        assert_eq!(s, 200, "{t}");
-        reviewed.push(t);
-    }
-    let b = json!({"commit":OID,"validation_evidence":["checks"],"authorization_ref":"project:authorized"});
-    let (s, e) = f
-        .action("other", &reviewed[0], "integrate", b.clone())
-        .await;
-    assert_eq!(s, 403, "{e}");
-    let (s, integrating) = f
-        .action("coord", &reviewed[0], "integrate", b.clone())
-        .await;
-    assert_eq!(s, 200, "{integrating}");
-    let (s, e) = f.action("coord", &reviewed[1], "integrate", b).await;
-    assert_eq!(s, 409, "{e}");
-    assert_eq!(code(&e), "integration_busy");
-    let (s,done)=f.action("coord",&integrating,"complete",json!({"lease_id":integrating["lease"]["id"],"reviewed_commit":OID,"resulting_commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","evidence":["merged and accepted"]})).await;
-    assert_eq!(s, 200, "{done}");
-    assert_eq!(done["stage"], "done");
-    let status = get(
+    let t = f.create(json!(["src/a"])).await;
+    assert_eq!(t["status"], "open");
+    assert!(t["owner_session_id"].is_null());
+    assert_eq!(t["description"], "");
+    assert_eq!(t["summary"], "");
+    assert_eq!(t.as_object().unwrap().len(), 15);
+    let t = ok(
+        f.action(
+            "alice",
+            &t,
+            "claim",
+            json!({"workspace":"any workspace text"}),
+        )
+        .await,
+        200,
+    );
+    assert_eq!(t["status"], "working");
+    assert_eq!(t["owner_session_id"], "alice");
+    err(
+        f.action("bob", &t, "checkpoint", json!({"summary":"spoof"}))
+            .await,
+        403,
+        "forbidden",
+    );
+    let t = ok(
+        f.action(
+            "alice",
+            &t,
+            "checkpoint",
+            json!({"summary":"investigating","blocker":"waiting"}),
+        )
+        .await,
+        200,
+    );
+    assert_eq!(t["blocker"], "waiting");
+    let context = get(
         &f.app,
-        "author",
-        &format!("/v1/projects/{}/status", f.project),
+        "bob",
+        &format!("/v1/projects/{}/context", f.project),
     )
     .await;
-    assert!(status["integration"].is_null());
-    assert_eq!(done["owner_session_id"], "author");
-    let (s, e) = f
-        .action("author", &done, "renew", json!({"lease_id":"old"}))
-        .await;
-    assert_eq!(s, 409, "{e}");
+    assert_eq!(context.as_object().unwrap().len(), 5);
+    assert_eq!(context["sessions"].as_array().unwrap().len(), 2);
+    assert_eq!(context["sessions"][0]["id"], "alice");
+    assert_eq!(context["sessions"][1]["id"], "bob");
+    assert_eq!(context["tasks"][0], t);
+    let t = ok(
+        f.action("alice", &t, "release", json!({"reason":"handoff"}))
+            .await,
+        200,
+    );
+    assert_eq!(t["status"], "open");
+    assert!(t["owner_last_seen_at"].is_null());
+    assert!(t["workspace"].is_null());
+    assert!(t["blocker"].is_null());
+    let t = ok(f.action("bob", &t, "claim", json!({})).await, 200);
+    let t = ok(
+        f.action("bob", &t, "complete", json!({"summary":"finished"}))
+            .await,
+        200,
+    );
+    assert_eq!(t["status"], "done");
+    assert_eq!(t["owner_session_id"], "bob");
+    assert_eq!(t["stale"], false);
+    assert_eq!(t["summary"], "finished");
+    err(
+        f.action("bob", &t, "checkpoint", json!({"summary":"again"}))
+            .await,
+        409,
+        "invalid_state",
+    );
+    let other = f.create(json!(["src/a/sub"])).await;
+    ok(f.action("alice", &other, "claim", json!({})).await, 200);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn atomic_claims_overlap_and_disjoint_work() {
+async fn simultaneous_claims_are_atomic_and_paths_hold_until_release() {
     let f = Fixture::new().await;
-    let p = f
-        .plan(
-            json!([
-                task("a", "src/a"),
-                task("b", "src/a/sub"),
-                task("c", "src2/a")
-            ]),
-            true,
-        )
-        .await;
-    let ids = p["task_ids"].as_array().unwrap();
-    let a = ids[0].as_str().unwrap();
-    let t = f.task(a).await;
-    // Independent Store instances/SQLite connections emulate separate service handles.
+    let t = f.create(json!(["src"])).await;
     let app2 = router(f.config.clone(), Store::open(&f.path).unwrap());
-    let body = json!({"expected_revision":t["revision"],"workspace":work("author",a)});
-    let body2 = json!({"expected_revision":t["revision"],"workspace":work("reviewer",a)});
-    let path = format!("/v1/tasks/{a}/claim");
-    let (first, second) = tokio::join!(
-        post(&f.app, "author", &path, body),
-        post(&app2, "reviewer", &path, body2)
+    let path = format!("/v1/tasks/{}/claim", t["id"].as_str().unwrap());
+    let body = json!({"expected_revision":t["revision"]});
+    let (a, b) = tokio::join!(
+        post(&f.app, "alice", &path, body.clone()),
+        post(&app2, "bob", &path, body)
     );
-    assert_eq!([first.0, second.0].iter().filter(|s| **s == 200).count(), 1);
-    let (s, e) = f.claim(ids[1].as_str().unwrap(), "other").await;
-    assert_eq!(s, 409, "{e}");
-    assert_eq!(code(&e), "resource_conflict");
-    assert_eq!(e["error"]["details"]["task_id"], a);
-    let (s, t) = f.claim(ids[2].as_str().unwrap(), "other").await;
-    assert_eq!(s, 200, "{t}");
-    let db = Connection::open(&f.path).unwrap();
-    let count: i64 = db
-        .query_row("SELECT COUNT(*) FROM reservations", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!([a.0, b.0].iter().filter(|s| **s == 200).count(), 1);
+    assert_eq!([a.0, b.0].iter().filter(|s| **s == 409).count(), 1);
+    let blocked = f.create(json!(["src/a"])).await;
+    let result = f.action("carol", &blocked, "claim", json!({})).await;
+    assert_eq!(result.1["error"]["details"]["task_id"], t["id"]);
+    assert_eq!(result.1["error"]["details"]["path"], "src");
+    err(result, 409, "path_conflict");
+    assert_eq!(f.task(&blocked).await, blocked);
+    let disjoint = f.create(json!(["src2/a"])).await;
+    ok(f.action("carol", &disjoint, "claim", json!({})).await, 200);
+    let events = f.events().await;
+    assert_eq!(
+        events["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["task_id"] == t["id"] && e["kind"] == "task.claimed")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
-async fn expiry_is_durable_on_failure_and_transfer_fences_old_owner() {
+async fn stale_is_advisory_reads_are_pure_and_takeover_fences_previous_owner() {
     let f = Fixture::new().await;
-    let p = f
-        .plan(json!([task("one", "src/a"), task("two", "src/a")]), true)
+    let t = f.create(json!(["src"])).await;
+    let t = ok(f.action("alice", &t, "claim", json!({})).await, 200);
+    err(
+        f.action("bob", &t, "takeover", json!({"reason":"inspected"}))
+            .await,
+        409,
+        "not_stale",
+    );
+    f.stale(&t);
+    let before = f.stored(&t);
+    let events = f.events().await;
+    let t = f.task(&t).await;
+    assert_eq!(t["stale"], true);
+    for endpoint in ["context", "status", "tasks"] {
+        get(
+            &f.app,
+            "bob",
+            &format!("/v1/projects/{}/{endpoint}", f.project),
+        )
         .await;
-    let a = p["task_ids"][0].as_str().unwrap();
-    let (s, t) = f.claim(a, "author").await;
-    assert_eq!(s, 200, "{t}");
-    let old_lease = t["lease"]["id"].clone();
-    f.expire(a);
-    // Failure must commit expiry even though revision validation fails.
-    let (s, e) = f
-        .action("author", &t, "renew", json!({"lease_id":old_lease}))
-        .await;
-    assert_eq!(s, 409, "{e}");
-    assert_eq!(code(&e), "revision_conflict");
-    let db = Connection::open(&f.path).unwrap();
-    let body: String = db
-        .query_row("SELECT body FROM tasks WHERE id=?1", [a], |r| r.get(0))
-        .unwrap();
-    let held: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(held["recovery_required"], true);
-    assert_eq!(held["stage"], "working");
-    let t = f.task(a).await;
-    let (s, e) = f
-        .action("author", &t, "renew", json!({"lease_id":old_lease}))
-        .await;
-    assert_eq!(s, 409, "{e}");
-    assert_eq!(code(&e), "recovery_required");
-    let (s, e) = f
-        .claim(p["task_ids"][1].as_str().unwrap(), "reviewer")
-        .await;
-    assert_eq!(s, 409, "{e}");
-    assert_eq!(code(&e), "resource_conflict");
-    let (s,t)=f.action("coord",&t,"recover",json!({"action":"transfer","reason":"interrupted","inspection_evidence":["workspace inspected"],"target_session_id":"reviewer","workspace":work("reviewer",a)})).await;
-    assert_eq!(s, 200, "{t}");
-    assert_ne!(t["lease"]["id"], old_lease);
-    assert_eq!(t["owner_session_id"], "reviewer");
-    let (s, e) = f
-        .action(
-            "author",
+    }
+    assert_eq!(before, f.stored(&t));
+    assert_eq!(f.events().await, events);
+    let blocked = f.create(json!(["src/a"])).await;
+    err(
+        f.action("bob", &blocked, "claim", json!({})).await,
+        409,
+        "path_conflict",
+    );
+    let t = ok(
+        f.action(
+            "alice",
             &t,
             "checkpoint",
-            json!({"lease_id":old_lease,"summary":"stale","current_commit":OID}),
+            json!({"summary":"still working","blocker":"needs board"}),
         )
-        .await;
-    assert_eq!(s, 409, "{e}");
-    assert_eq!(code(&e), "ownership_conflict");
-    let restarted = router(f.config.clone(), Store::open(&f.path).unwrap());
-    let saved = get(&restarted, "reviewer", &format!("/v1/tasks/{a}")).await;
-    assert_eq!(saved, t);
-    let expires: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM events WHERE kind='lease.expired'",
-            [],
-            |r| r.get(0),
+        .await,
+        200,
+    );
+    assert_eq!(t["stale"], false);
+    f.stale(&t);
+    let t = f.task(&t).await;
+    err(
+        f.action("alice", &t, "takeover", json!({"reason":"self"}))
+            .await,
+        409,
+        "ownership_conflict",
+    );
+    let transferred = ok(
+        f.action(
+            "bob",
+            &t,
+            "takeover",
+            json!({"reason":"Inspected prior workspace"}),
         )
-        .unwrap();
-    assert_eq!(expires, 1);
+        .await,
+        200,
+    );
+    assert_eq!(transferred["owner_session_id"], "bob");
+    assert_eq!(transferred["summary"], "");
+    assert!(transferred["blocker"].is_null());
+    assert!(transferred["workspace"].is_null());
+    assert_eq!(transferred["stale"], false);
+    err(
+        f.action("alice", &t, "checkpoint", json!({"summary":"old revision"}))
+            .await,
+        409,
+        "revision_conflict",
+    );
+    err(
+        f.action(
+            "alice",
+            &transferred,
+            "complete",
+            json!({"summary":"old owner"}),
+        )
+        .await,
+        403,
+        "forbidden",
+    );
+    let events = f.events().await;
+    let last = events["items"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["kind"], "task.taken_over");
+    assert_eq!(last["data"]["previous_owner_session_id"], "alice");
+    assert!(last["data"].get("expected_revision").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checkpoint_and_takeover_race_has_one_winner() {
+    let f = Fixture::new().await;
+    let t = f.create(json!([])).await;
+    let t = ok(f.action("alice", &t, "claim", json!({})).await, 200);
+    f.stale(&t);
+    let (checkpoint, takeover) = tokio::join!(
+        f.action("alice", &t, "checkpoint", json!({"summary":"continuing"})),
+        f.action("bob", &t, "takeover", json!({"reason":"Inspected state"}))
+    );
+    assert_eq!(
+        [checkpoint.0, takeover.0]
+            .iter()
+            .filter(|s| **s == 200)
+            .count(),
+        1
+    );
+    assert_eq!(
+        [checkpoint.0, takeover.0]
+            .iter()
+            .filter(|s| **s == 409)
+            .count(),
+        1
+    );
+    let loser = if checkpoint.0 == 409 {
+        checkpoint
+    } else {
+        takeover
+    };
+    assert_eq!(loser.1["error"]["code"], "revision_conflict");
 }
 
 #[tokio::test]
-async fn persisted_idempotency_is_bound_to_actor_path_and_canonical_body() {
+async fn idempotent_retries_preserve_snapshots_across_takeover_and_restart() {
     let f = Fixture::new().await;
-    let p = f.plan(json!([task("one", "src/a")]), true).await;
-    let id = p["task_ids"][0].as_str().unwrap();
-    let t = f.task(id).await;
-    let path = format!("/v1/tasks/{id}/claim");
-    let body = json!({"expected_revision":t["revision"],"workspace":work("author",id)});
+    let t = f.create(json!([])).await;
+    let path = format!("/v1/tasks/{}/claim", t["id"].as_str().unwrap());
+    let body = json!({"expected_revision":t["revision"]});
     let first = request(
         &f.app,
-        "author",
+        "alice",
         "POST",
         &path,
         body.clone(),
-        Some("stable-key"),
+        Some("durable"),
     )
     .await;
-    assert_eq!(first.0, 200, "{}", first.1);
-    f.expire(id);
+    assert_eq!(first.0, 200);
+    f.stale(&first.1);
+    let transferred = ok(
+        f.action("bob", &first.1, "takeover", json!({"reason":"inspected"}))
+            .await,
+        200,
+    );
     let restarted = router(f.config.clone(), Store::open(&f.path).unwrap());
-    let retry = request(
-        &restarted,
-        "author",
-        "POST",
-        &path,
-        body.clone(),
-        Some("stable-key"),
-    )
-    .await;
-    assert_eq!(retry, first);
-    let current = get(&restarted, "author", &format!("/v1/tasks/{id}")).await;
-    assert_eq!(current["recovery_required"], true);
-    let changed = request(
-        &restarted,
-        "author",
-        "POST",
-        &path,
-        json!({"expected_revision":99,"workspace":work("author",id)}),
-        Some("stable-key"),
-    )
-    .await;
-    assert_eq!(changed.0, 409);
-    assert_eq!(code(&changed.1), "idempotency_conflict");
-    let wrong_path = request(
-        &restarted,
-        "author",
-        "POST",
-        &format!("/v1/tasks/{id}/renew"),
-        body,
-        Some("stable-key"),
-    )
-    .await;
-    assert_eq!(wrong_path.0, 409);
-    assert_eq!(code(&wrong_path.1), "idempotency_conflict");
-    let db = Connection::open(&f.path).unwrap();
-    let claims: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM events WHERE kind='task.claimed'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(claims, 1);
-    let body = json!({"name":"new"});
-    let original = request(
-        &f.app,
-        "coord",
-        "POST",
-        "/v1/projects",
-        body.clone(),
-        Some("project-retry"),
-    )
-    .await;
-    assert_eq!(original.0, 201);
-    let mut downgraded = f.config.clone();
-    downgraded.tokens[0].coordinator = false;
-    let app = router(downgraded, Store::open(&f.path).unwrap());
-    let denied = request(
-        &app,
-        "coord",
-        "POST",
-        "/v1/projects",
-        body,
-        Some("project-retry"),
-    )
-    .await;
-    assert_eq!(denied.0, 403);
-}
-
-#[tokio::test]
-async fn approval_dependency_dag_blockers_and_mapping_rules() {
-    let f = Fixture::new().await;
-    let mut b = task("b", "src/b");
-    b["dependencies"] = json!(["a"]);
-    let p = f.plan(json!([task("a", "src/a"), b]), false).await;
-    let a = p["task_ids"][0].as_str().unwrap();
-    let b = p["task_ids"][1].as_str().unwrap();
-    let (s, e) = f.claim(a, "author").await;
-    assert_eq!(s, 409, "{e}");
-    let path = format!("/v1/plans/{}/approve", p["id"].as_str().unwrap());
-    let approve = json!({"expected_revision":1,"message_ref":"chat:approval"});
-    assert_eq!(post(&f.app, "author", &path, approve.clone()).await.0, 403);
-    assert_eq!(post(&f.app, "other", &path, approve.clone()).await.0, 403);
-    assert_eq!(post(&f.app, "coord", &path, approve).await.0, 200);
-    let (s, e) = f.claim(b, "reviewer").await;
-    assert_eq!(s, 409, "{e}");
-    assert_eq!(code(&e), "dependency_unmet");
-    let t = f.task(a).await;
-    let (s, e) = f
-        .action(
-            "coord",
-            &t,
-            "dependencies",
-            json!({"dependencies":[b],"reason":"cycle"}),
-        )
-        .await;
-    assert_eq!(s, 409, "{e}");
-    assert_eq!(code(&e), "dependency_cycle");
-    let (s, t) = f
-        .action("coord", &t, "block", json!({"reason":"waiting"}))
-        .await;
-    assert_eq!(s, 200, "{t}");
-    assert_eq!(t["stage"], "ready");
-    assert_eq!(f.claim(a, "author").await.0, 409);
-    let (s, t) = f
-        .action(
-            "coord",
-            &t,
-            "unblock",
-            json!({"blocker_id":t["blockers"][0]["id"],"reason":"available"}),
-        )
-        .await;
-    assert_eq!(s, 200, "{t}");
-    assert_eq!(f.claim(a, "author").await.0, 200);
-    let ppath = format!("/v1/projects/{}/mappings", f.project);
-    let (s, p) = post(
-        &f.app,
-        "author",
-        &ppath,
-        json!({"expected_revision":1,"machine":"author","checkout_path":"/tmp//repo/./"}),
-    )
-    .await;
-    assert_eq!(s, 200, "{p}");
-    let resolved = get(
-        &f.app,
-        "author",
-        "/v1/projects/resolve?machine=author&path=%2Ftmp%2Frepo",
-    )
-    .await;
-    assert_eq!(resolved["id"], f.project);
-    let (s, e) = post(
-        &f.app,
-        "author",
-        &ppath,
-        json!({"expected_revision":p["revision"],"machine":"coord","checkout_path":"/tmp/repo"}),
-    )
-    .await;
-    assert_eq!(s, 403, "{e}");
-}
-
-#[tokio::test]
-async fn changes_requested_releases_holds_and_resubmission_clears_review() {
-    let f = Fixture::new().await;
-    let p = f.plan(json!([task("one", "src/a")]), true).await;
-    let id = p["task_ids"][0].as_str().unwrap();
-    let (_, t) = f.claim(id, "author").await;
-    let (_, t) = f
-        .action(
-            "author",
-            &t,
-            "submit",
-            json!({"lease_id":t["lease"]["id"],"commit":OID,"evidence":["tests"]}),
-        )
-        .await;
-    let (_, t) = f
-        .action("reviewer", &t, "review/claim", json!({"commit":OID}))
-        .await;
-    let (s,t)=f.action("reviewer",&t,"review/decide",json!({"lease_id":t["lease"]["id"],"commit":OID,"decision":"changes_requested","summary":"fix edge case","evidence":["repro"]})).await;
-    assert_eq!(s, 200, "{t}");
-    assert_eq!(t["stage"], "ready");
-    assert!(t["owner_session_id"].is_null());
-    let db = Connection::open(&f.path).unwrap();
+    let before = f.events().await;
     assert_eq!(
-        db.query_row("SELECT COUNT(*) FROM reservations", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
-    let (s, t) = f.claim(id, "author").await;
-    assert_eq!(s, 200, "{t}");
-    let (s, t) = f
-        .action(
-            "author",
-            &t,
-            "submit",
-            json!({"lease_id":t["lease"]["id"],"commit":OID,"evidence":["fixed"]}),
+        request(
+            &restarted,
+            "alice",
+            "POST",
+            &path,
+            body.clone(),
+            Some("durable")
         )
-        .await;
-    assert_eq!(s, 200, "{t}");
-    assert!(t["review"].is_null());
-}
-
-#[test]
-fn resource_normalization_and_configuration_validation() {
-    use crate::model::{resource_conflicts, resources};
-    let r =
-        resources(&json!({"resources":[{"kind":"path","value":"src\\./parser.rs","mode":"file"}]}))
-            .unwrap();
-    assert_eq!(r[0]["value"], "src/parser.rs");
-    for path in ["../src", "/src", "C:\\src", "\\\\host\\src", ""] {
-        assert!(
-            resources(&json!({"resources":[{"kind":"path","value":path,"mode":"file"}]})).is_err()
-        );
-    }
-    assert!(resources(&json!({"resources":[{"kind":"path","value":"src","mode":"file"},{"kind":"path","value":"src/a","mode":"file"}]})).is_err());
-    assert!(!resource_conflicts(
-        &json!({"kind":"named","value":"a"}),
-        &json!({"kind":"named","value":"a/b"})
-    ));
-    let mut c = config(PathBuf::from("/tmp/example"));
-    assert!(c.validate().is_ok());
-    c.listen = "0.0.0.0:8790".parse().unwrap();
-    assert!(c.validate().is_err());
-    c.listen = "127.0.0.1:8790".parse().unwrap();
-    c.tokens[1].session_id = "coord".into();
-    assert!(c.validate().is_err());
+        .await,
+        first
+    );
+    assert_eq!(f.task(&t).await, transferred);
+    assert_eq!(f.events().await, before);
+    err(
+        request(
+            &restarted,
+            "alice",
+            "POST",
+            &path,
+            json!({"expected_revision":999}),
+            Some("durable"),
+        )
+        .await,
+        409,
+        "idempotency_conflict",
+    );
+    let release = format!("/v1/tasks/{}/release", t["id"].as_str().unwrap());
+    err(
+        request(&restarted, "alice", "POST", &release, body, Some("durable")).await,
+        409,
+        "idempotency_conflict",
+    );
+    let task_body = json!({"title":"different actor"});
+    assert_eq!(
+        request(
+            &f.app,
+            "bob",
+            "POST",
+            &format!("/v1/projects/{}/tasks", f.project),
+            task_body,
+            Some("durable")
+        )
+        .await
+        .0,
+        201
+    );
 }
 
 #[tokio::test]
-async fn event_failure_rolls_back_state_reservations_and_idempotency() {
+async fn mappings_are_explicit_normalized_and_machine_bound() {
     let f = Fixture::new().await;
-    let p = f.plan(json!([task("one", "src/a")]), true).await;
-    let id = p["task_ids"][0].as_str().unwrap();
-    let t = f.task(id).await;
-    let db = Connection::open(&f.path).unwrap();
-    db.execute_batch("CREATE TRIGGER fail_claim_event BEFORE INSERT ON events WHEN NEW.kind='task.claimed' BEGIN SELECT RAISE(ABORT,'injected'); END").unwrap();
-    let path = format!("/v1/tasks/{id}/claim");
-    let body = json!({"expected_revision":t["revision"],"workspace":work("author",id)});
-    let (s, e) = request(
-        &f.app,
-        "author",
-        "POST",
-        &path,
-        body.clone(),
-        Some("retry-after-storage-failure"),
-    )
-    .await;
-    assert_eq!(s, 500, "{e}");
-    assert_eq!(code(&e), "internal_error");
-    assert_eq!(f.task(id).await, t);
-    assert_eq!(
-        db.query_row("SELECT COUNT(*) FROM reservations", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
+    let path = format!("/v1/projects/{}/mappings", f.project);
+    let p = ok(
+        post(
+            &f.app,
+            "alice",
+            &path,
+            json!({"expected_revision":1,"machine":"alice","checkout_path":"\\tmp\\repo\\.\\"}),
+        )
+        .await,
+        200,
     );
+    assert_eq!(
+        get(
+            &f.app,
+            "unregistered",
+            "/v1/projects/resolve?machine=alice&path=%2Ftmp%2Frepo"
+        )
+        .await["id"],
+        f.project
+    );
+    err(
+        post(
+            &f.app,
+            "alice",
+            &path,
+            json!({"expected_revision":p["revision"],"machine":"bob","checkout_path":"/tmp/other"}),
+        )
+        .await,
+        403,
+        "forbidden",
+    );
+    err(post(&f.app,"alice",&path,json!({"expected_revision":p["revision"],"machine":"alice","checkout_path":"/tmp/../repo"})).await,400,"invalid_request");
+    let other = ok(
+        post(&f.app, "bob", "/v1/projects", json!({"name":"other"})).await,
+        201,
+    );
+    err(
+        post(
+            &f.app,
+            "alice",
+            &format!("/v1/projects/{}/mappings", other["id"].as_str().unwrap()),
+            json!({"expected_revision":1,"machine":"alice","checkout_path":"/tmp/repo"}),
+        )
+        .await,
+        409,
+        "path_conflict",
+    );
+    let t = ok(
+        post(
+            &f.app,
+            "bob",
+            &format!("/v1/projects/{}/tasks", other["id"].as_str().unwrap()),
+            json!({"title":"other","paths":["src"]}),
+        )
+        .await,
+        201,
+    );
+    ok(f.action("bob", &t, "claim", json!({})).await, 200);
+    let t = f.create(json!(["src"])).await;
+    ok(f.action("alice", &t, "claim", json!({})).await, 200);
+}
+
+#[tokio::test]
+async fn event_failure_rolls_back_task_and_response_and_retry_can_succeed() {
+    let f = Fixture::new().await;
+    let t = f.create(json!(["src"])).await;
+    let db = Connection::open(&f.path).unwrap();
+    db.execute_batch("CREATE TRIGGER injected BEFORE INSERT ON events WHEN NEW.kind='task.claimed' BEGIN SELECT RAISE(ABORT,'injected'); END").unwrap();
+    let path = format!("/v1/tasks/{}/claim", t["id"].as_str().unwrap());
+    let body = json!({"expected_revision":t["revision"]});
+    err(
+        request(&f.app, "alice", "POST", &path, body.clone(), Some("retry")).await,
+        500,
+        "internal_error",
+    );
+    assert_eq!(f.task(&t).await, t);
     assert_eq!(
         db.query_row(
-            "SELECT COUNT(*) FROM idempotency WHERE key='retry-after-storage-failure'",
+            "SELECT COUNT(*) FROM idempotency WHERE key='retry'",
             [],
             |r| r.get::<_, i64>(0)
         )
         .unwrap(),
         0
     );
-    db.execute_batch("DROP TRIGGER fail_claim_event").unwrap();
+    db.execute_batch("DROP TRIGGER injected").unwrap();
     assert_eq!(
-        request(
-            &f.app,
-            "author",
-            "POST",
-            &path,
-            body,
-            Some("retry-after-storage-failure")
-        )
-        .await
-        .0,
+        request(&f.app, "alice", "POST", &path, body, Some("retry"))
+            .await
+            .0,
         200
     );
 }
 
 #[tokio::test]
-async fn review_recovery_transfer_preserves_author_and_resume_replaces_lease() {
+async fn defaults_validation_removed_routes_and_identity_permissions() {
     let f = Fixture::new().await;
-    let p = f.plan(json!([task("one", "src/a")]), true).await;
-    let id = p["task_ids"][0].as_str().unwrap();
-    let (_, t) = f.claim(id, "author").await;
-    let (_, t) = f
-        .action(
-            "author",
-            &t,
-            "submit",
-            json!({"lease_id":t["lease"]["id"],"commit":OID,"evidence":["tests"]}),
+    err(
+        post(&f.app, "unregistered", "/v1/projects", json!({"name":"x"})).await,
+        403,
+        "forbidden",
+    );
+    err(
+        request(
+            &f.app,
+            "unregistered",
+            "GET",
+            &format!("/v1/projects/{}/context", f.project),
+            json!({}),
+            None,
         )
-        .await;
-    let (status, reviewing) = f
-        .action("reviewer", &t, "review/claim", json!({"commit":OID}))
-        .await;
-    assert_eq!(status, 200, "{reviewing}");
-    f.expire(id);
-    let t = f.task(id).await;
-    let (s,e)=f.action("coord",&t,"recover",json!({"action":"transfer","reason":"interrupted","inspection_evidence":["inspected"],"target_session_id":"author"})).await;
-    assert_eq!(s, 403, "{e}");
-    let (s,t)=f.action("coord",&t,"recover",json!({"action":"transfer","reason":"interrupted","inspection_evidence":["inspected"],"target_session_id":"other"})).await;
-    assert_eq!(s, 200, "{t}");
-    assert_eq!(t["owner_session_id"], "author");
-    assert_eq!(t["lease"]["session_id"], "other");
-    assert_eq!(t["submission"]["commit"], OID);
-    f.expire(id);
-    let t = f.task(id).await;
-    let old = t["lease"]["id"].clone();
-    let (s, t) = f
-        .action(
-            "coord",
-            &t,
-            "recover",
-            json!({"action":"resume","reason":"returned","inspection_evidence":["inspected"]}),
+        .await,
+        403,
+        "forbidden",
+    );
+    assert_eq!(
+        get(&f.app, "unregistered", "/v1/projects").await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    err(
+        post(
+            &f.app,
+            "alice",
+            "/v1/sessions",
+            json!({"provider":"claude","machine":"alice"}),
         )
-        .await;
-    assert_eq!(s, 200, "{t}");
-    assert_ne!(old, t["lease"]["id"]);
-    assert_eq!(t["lease"]["session_id"], "other");
-    let (s,t)=f.action("other",&t,"review/decide",json!({"lease_id":t["lease"]["id"],"commit":OID,"decision":"approved","summary":"checked","evidence":["review"]})).await;
-    assert_eq!(s, 200, "{t}");
-    assert_eq!(t["stage"], "ready_to_merge");
+        .await,
+        409,
+        "invalid_state",
+    );
+    let t = f.create(json!(["src\\a", "src/a", "src", "."])).await;
+    assert_eq!(t["paths"], json!([".", "src", "src/a"]));
+    for invalid in ["../src", "/src", "C:relative", "\\\\host\\share", ""] {
+        err(
+            post(
+                &f.app,
+                "alice",
+                &format!("/v1/projects/{}/tasks", f.project),
+                json!({"title":"bad","paths":[invalid]}),
+            )
+            .await,
+            400,
+            "invalid_request",
+        );
+    }
+    for field in [
+        "priority",
+        "dependencies",
+        "acceptance_criteria",
+        "resources",
+    ] {
+        let mut body = json!({"title":"bad"});
+        body[field] = json!([]);
+        err(
+            post(
+                &f.app,
+                "alice",
+                &format!("/v1/projects/{}/tasks", f.project),
+                body,
+            )
+            .await,
+            400,
+            "invalid_request",
+        );
+    }
+    err(
+        f.action("alice", &t, "checkpoint", json!({"summary":" "}))
+            .await,
+        400,
+        "invalid_request",
+    );
+    for action in [
+        "renew",
+        "block",
+        "review/claim",
+        "submit",
+        "integrate",
+        "recover",
+        "cancel",
+    ] {
+        err(
+            request(
+                &f.app,
+                "alice",
+                "POST",
+                &format!("/v1/tasks/{}/{action}", t["id"].as_str().unwrap()),
+                json!({}),
+                None,
+            )
+            .await,
+            404,
+            "not_found",
+        );
+    }
+    err(
+        request(
+            &f.app,
+            "alice",
+            "GET",
+            &format!("/v1/projects/{}/tasks?status=ready", f.project),
+            json!({}),
+            None,
+        )
+        .await,
+        400,
+        "invalid_request",
+    );
+}
+
+#[test]
+fn schema_versions_config_and_stale_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE sentinel(value TEXT); INSERT INTO sentinel VALUES('preserved'); PRAGMA user_version=1").unwrap();
+    drop(db);
+    let before = std::fs::read(&path).unwrap();
+    assert!(Store::open(&path).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(Store::init(&path).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let mut c = config(dir.path().join("new.sqlite"));
+    assert!(c.validate().is_ok());
+    c.listen = "0.0.0.0:8790".parse().unwrap();
+    assert!(c.validate().is_err());
+    let token = format!(
+        "name='x'\nsha256='{}'\nsession_id='x'\ncoordinator=true",
+        "a".repeat(64)
+    );
+    assert!(toml::from_str::<Token>(&token).is_err());
+    let mut task = json!({"status":"working","owner_last_seen_at":crate::model::stamp(1000)});
+    crate::model::freshness(&mut task, 2799).unwrap();
+    assert_eq!(task["stale"], false);
+    crate::model::freshness(&mut task, 2800).unwrap();
+    assert_eq!(task["stale"], true);
+    task["status"] = json!("done");
+    crate::model::freshness(&mut task, 10000).unwrap();
+    assert_eq!(task["stale"], false);
 }

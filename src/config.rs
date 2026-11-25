@@ -18,11 +18,11 @@ pub struct Token {
     pub name: String,
     pub sha256: String,
     pub session_id: String,
-    pub coordinator: bool,
 }
 impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        let value: Self = toml::from_str(&std::fs::read_to_string(path)?)?;
+        let value: Self = toml::from_str(&std::fs::read_to_string(path)?)
+            .map_err(|_| anyhow::anyhow!("Invalid server configuration"))?;
         value.validate()?;
         Ok(value)
     }
@@ -34,11 +34,13 @@ impl Config {
             (HashSet::new(), HashSet::new(), HashSet::new());
         for t in &self.tokens {
             anyhow::ensure!(
-                !t.name.trim().is_empty() && names.insert(&t.name),
+                !t.name.trim().is_empty() && !t.name.contains('\0') && names.insert(&t.name),
                 "token names must be nonempty and unique"
             );
             anyhow::ensure!(
-                !t.session_id.trim().is_empty() && sessions.insert(&t.session_id),
+                !t.session_id.trim().is_empty()
+                    && !t.session_id.contains('\0')
+                    && sessions.insert(&t.session_id),
                 "session IDs must be nonempty and unique"
             );
             anyhow::ensure!(

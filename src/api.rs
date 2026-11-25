@@ -64,6 +64,37 @@ fn decode(s: &str) -> crate::Result<String> {
     }
     String::from_utf8(out).map_err(|_| Error::invalid("Invalid URL encoding"))
 }
+fn supported(method: &str, path: &str) -> bool {
+    let parts = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
+    matches!(
+        (method, parts.as_slice()),
+        (
+            "GET",
+            ["v1", "health"]
+                | ["v1", "sessions", "me"]
+                | ["v1", "projects"]
+                | ["v1", "projects", _]
+                | ["v1", "tasks", _]
+                | [
+                    "v1",
+                    "projects",
+                    _,
+                    "mappings" | "tasks" | "context" | "status" | "events"
+                ]
+        ) | (
+            "POST",
+            ["v1", "sessions"]
+                | ["v1", "projects"]
+                | ["v1", "projects", _, "mappings" | "tasks"]
+                | [
+                    "v1",
+                    "tasks",
+                    _,
+                    "claim" | "checkpoint" | "release" | "complete" | "takeover"
+                ]
+        )
+    )
+}
 async fn handle(State(app): State<App>, request: Request) -> Response {
     match run(app, request).await {
         Ok((status, body)) => (
@@ -81,6 +112,9 @@ async fn run(app: App, request: Request) -> crate::Result<(u16, Value)> {
     let actor = crate::auth::authenticate(&app.config, &request)?;
     let method = request.method().as_str().to_owned();
     let path = request.uri().path().to_owned();
+    if !supported(&method, &path) {
+        return Err(Error::not_found());
+    }
     let mut query = Vec::new();
     for pair in request
         .uri()

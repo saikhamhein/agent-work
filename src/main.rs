@@ -2,7 +2,7 @@ use agent_work_server::{Config, Store, router};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 #[derive(Parser)]
-#[command(version, about = "Central agent work coordination service")]
+#[command(version, about = "Shared agent work ownership board")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
