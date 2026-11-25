@@ -1,8 +1,22 @@
 # Private deployment
 
-The reusable installer is tracked at [`deploy/install.py`](../deploy/install.py). Use the same script on each Linux/systemd host with that host's endpoint and session specifications. No deployment script needs to be recreated. The initial `sai-rog` installation is active; see [current status](status.md) for the installed revision and verification.
+The tracked installers are [`deploy/install-client.py`](../deploy/install-client.py) for client machines and [`deploy/install.py`](../deploy/install.py) for the central Linux/systemd server. No deployment script needs to be recreated. The initial `sai-rog` server installation is active; see [current status](status.md) for the installed revision and verification.
 
-## Separate layout
+## Client installation
+
+On a Linux/macOS laptop with Python 3.9+, run from a checkout:
+
+```sh
+python3 deploy/install-client.py
+```
+
+Run as your ordinary user, without sudo. No Rust, database, service or credential setup is required. The installer copies the standalone CLI to `~/.local/bin/agent-work`, copies the shared skill to `~/.local/share/agent-work/skill/agent-work`, and links it into `~/.agents/skills/agent-work` (Codex/DeepSeek) and `~/.claude/skills/agent-work` (Claude Code). Installed files work after the checkout is moved or removed. Add `~/.local/bin` to your shell PATH if it is absent; the installer prints the export command and does not edit shell startup files.
+
+Optional `--check-only` checks destinations without creating files. Repeating an identical installation is safe. Different existing files or skill links are refused before installing anything; inspect them rather than forcing an overwrite. The installer leaves `~/.config/agent-work` and all existing credentials untouched.
+
+Connection setup is a separate operator step, suitable for SSH after installation: ensure the laptop can reach the private `sai-rog` endpoint, provision a unique session config for each active chat on the existing server, transfer only its assigned private config, register its actual provider/machine/chat metadata, and map its local checkout to the shared project. Follow [agent setup](agent-workflow.md); never copy a ROG chat's credentials to another chat. No office-laptop configuration has been performed yet.
+
+## Server layout
 
 | Item | Agent-work location |
 | --- | --- |

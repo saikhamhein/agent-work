@@ -27,6 +27,12 @@ handling. Preflight tests mock host commands/accounts; they never install a
 service or require root. Actual root installation still needs an operational
 check on the target host.
 
+`python3 -m unittest discover -s tests -p 'test_install_client.py' -v` checks
+client installation in temporary user directories: the real installed CLI and
+skill work after checkout removal, preflight writes nothing, repeat installs
+preserve private configs, and conflicting files/dangling links fail before any
+installation starts. No actual user directories or services are changed.
+
 Freshness tests change only `owner_last_seen_at` in temporary `tasks.body` JSON;
 this small schema adapter must be updated if internal storage changes. They never
 rewrite events, revisions, or idempotency responses. The live fixture stops the

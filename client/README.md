@@ -5,6 +5,11 @@ standard library are sufficient. Run `client/agent-work`, add `client/` to PATH,
 or use `PYTHONPATH=client python3 -m agent_work`. Agents start independently and
 read updates while active.
 
+For a user-level installation of the CLI and shared skill, run
+`python3 deploy/install-client.py` from the repository root, without sudo.
+It installs under `~/.local` and leaves credentials for configuration afterward.
+See [client installation](../docs/deployment.md#client-installation).
+
 ## Setup
 
 Create a separate mode-0600 `~/.config/agent-work/client.json` using credentials

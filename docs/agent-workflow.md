@@ -2,7 +2,7 @@
 
 The maintained instructions are one [Agent Work skill](../skill/agent-work/SKILL.md): a folder with `SKILL.md`, YAML `name` and `description`, and plain Markdown instructions. Claude Code, Codex, and DeepSeek Harness use the same file and CLI commands. No provider-specific wrapper or plugin is needed.
 
-The installer's `--install-skills` option links that one installed folder into these discovery locations:
+The client installer links one installed folder into these discovery locations. The server installer's `--install-skills` option does the same for agents on that machine:
 
 | Agent | Skill path |
 | --- | --- |

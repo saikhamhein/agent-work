@@ -1,0 +1,7 @@
+# Reusable client installation — 2026-11-25
+
+The user requested installing on the office laptop before SSH configuration. The first response gave manual copy/symlink commands, which differed from the tracked server installer. The user then explicitly requested a client installer and its command. The laptop should use the central board on sai-rog.
+
+Added `deploy/install-client.py`: standard-library Python, ordinary user, no sudo or Rust. It copies the CLI and shared skill under `~/.local` and links that one skill into Codex/DeepSeek and Claude discovery directories. It creates no credentials/database/service and leaves SSH connection setup separate. Copied artifacts survive moving/removing the clone. Preflight checks all destinations before installation; identical repeats are accepted and conflicting files/links are preserved. No force mode, shell profile edits, network calls or provider wrappers were added.
+
+Six tests passed in isolated temporary user directories, including actual CLI execution after removing the temporary source, skill resolution, check-only behavior, credential preservation, and conflict refusal before mutation. Help/compilation checks passed. Existing service/backend/client behavior was not changed; no unrelated suites were rerun. No office-laptop installation or SSH configuration has happened yet; macOS support uses the same POSIX/Python APIs but has not been tested on macOS.

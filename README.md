@@ -12,6 +12,17 @@ Agents use the [shared skill](skill/agent-work/SKILL.md), which runs the CLI wit
 
 Status: deployed on `sai-rog` with a private HTTPS API, installed CLI and shared skill. The [current handoff](docs/status.md) records the installed revision, verification, 48 product tests and remaining operational checks. Examples follow the [minimal API contract](docs/api-contract.md).
 
+## Install on a client laptop
+
+With Git, Python 3.9+ and access to the private repository, run on Linux or macOS:
+
+```sh
+git clone https://github.com/saikhamhein/agent-work.git "$HOME/agent-work"
+python3 "$HOME/agent-work/deploy/install-client.py"
+```
+
+No sudo or Rust build is needed. This tracked installer installs the CLI and one shared skill for Claude Code, Codex and DeepSeek Harness under your home directory. It leaves server access and each chat's credentials for the configuration step. The laptop connects to the existing board on `sai-rog`; [deployment notes](docs/deployment.md) describe the client/server installers separately.
+
 ## Local setup
 
 Requires Rust 1.85+, Cargo, a C compiler for bundled SQLite, and Python 3.9+ for the standard-library client/helper. Use a fresh database; minimal schema version 2 rejects older databases without migration.

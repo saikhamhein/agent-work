@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Install the Agent Work CLI and shared skill for the current user, without sudo.
+
+Requires Python 3.9+ on Linux or macOS. Credentials are configured separately.
+"""
+import argparse
+import os
+from pathlib import Path
+import sys
+
+SOURCE = Path(__file__).resolve().parents[1]
+
+
+def install_client(user_directory, check_only=False):
+    user_directory = user_directory.resolve()
+    shared = user_directory / '.local/share/agent-work/skill/agent-work'
+    executable = user_directory / '.local/bin/agent-work'
+    files = {
+        executable: ((SOURCE / 'client/agent_work.py').read_bytes(), 0o755),
+        shared / 'SKILL.md': ((SOURCE / 'skill/agent-work/SKILL.md').read_bytes(), 0o644),
+    }
+    links = [user_directory / '.agents/skills/agent-work',
+             user_directory / '.claude/skills/agent-work']
+
+    # Check the whole destination before writing, including dangling symlinks.
+    # Identical installations can be run again; unrelated files stay untouched.
+    for path in [*files, *links]:
+        for parent in path.parents:
+            if (parent.exists() or parent.is_symlink()) and not parent.is_dir():
+                raise ValueError(f'Installation parent is not a directory: {parent}')
+        if not path.exists() and not path.is_symlink():
+            continue
+        if path in files:
+            if path.is_symlink() or not path.is_file() or path.read_bytes() != files[path][0]:
+                raise ValueError(f'Refusing to replace existing content: {path}')
+        elif not path.is_symlink() or path.resolve() != shared.resolve():
+            raise ValueError(f'Refusing to replace existing skill: {path}')
+
+    if check_only:
+        return executable, shared
+    for path, (contents, mode) in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+            with os.fdopen(descriptor, 'wb') as handle:
+                handle.write(contents)
+        path.chmod(mode)
+    for link in links:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if not link.is_symlink():
+            link.symlink_to(shared, target_is_directory=True)
+    return executable, shared
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check-only', action='store_true', help='Check inputs and destinations without installing')
+    args = parser.parse_args()
+    if sys.version_info < (3, 9) or sys.platform not in ('linux', 'darwin'):
+        parser.error('Requires Python 3.9+ on Linux or macOS')
+    if os.geteuid() == 0 and not args.check_only:
+        parser.error('Run as your ordinary user without sudo')
+    executable, shared = install_client(Path.home(), args.check_only)
+    if args.check_only:
+        print('Client preflight passed. No files were installed.')
+        return
+    print(f'Installed CLI: {executable}')
+    print(f'Installed shared Claude Code, Codex and DeepSeek Harness skill: {shared}')
+    print('Server connection and per-chat credentials will be configured separately.')
+    if str(executable.parent) not in os.environ.get('PATH', '').split(os.pathsep):
+        print('Add the CLI to your shell PATH: export PATH="$HOME/.local/bin:$PATH"')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        print(f'Client installation stopped: {error}', file=sys.stderr)
+        sys.exit(1)
