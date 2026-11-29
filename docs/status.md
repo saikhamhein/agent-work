@@ -2,6 +2,10 @@
 
 Agent Work is running on **sai-rog as a systemd user service**, with the **sai-Latitude-5550 office client updated**. Both machines now use the worktree, stale-window and named-resource fixes. Authentication remains once per machine, with separate chat ownership IDs. Use the [deployment runbook](deployment.md) and [shared agent instructions](agent-workflow.md).
 
+## Agent field study
+
+Three Codex agents used the merge of PR #1 (`f60b74c`) on an isolated service. Firmware, QA and operator documentation finished their tickets, and the operator cancelled one deliberate duplicate. QA reproduced incorrect blocker counts and config selection on that baseline. Candidate `4bc5cc9` passed 101 tests, Rust formatting and Clippy. A bench agent rechecked config selection, blocker counts and history on the original study database after restart. PR review and deployment are pending. See the [field study and verification results](field-study-2026-11-30.md).
+
 ## Claude beta feedback
 
 The local checkout based on `7cf2de6` supports correcting scope on claim, handing back selected holds by owner checkpoint, cancelling an abandoned open ticket with a reason, and reading all projects with `agent-work summary`. The CLI accepts quoted JSON arrays of paths and resources. This update also includes the summary API and the `done` alias. These new feedback changes have been tested locally and await deployment.

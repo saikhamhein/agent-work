@@ -9,7 +9,7 @@ Use the installed `agent-work` CLI to share ownership with other active agents. 
 
 ## Select this chat's identity
 
-Authentication is configured once per machine in `~/.config/agent-work/client.json` (mode 0600). All chats on this machine use that machine credential. Use `--config PATH` if the operator supplied another path, including `AGENT_WORK_CONFIG` when set. The file contains URL, token and machine; session IDs stay outside it.
+Authentication is configured once per machine in `~/.config/agent-work/client.json` (mode 0600). All chats on this machine use that machine credential. An explicit `--config PATH` takes precedence over a nonempty `AGENT_WORK_CONFIG`, which takes precedence over the default path. The file contains URL, token and machine; session IDs stay outside it.
 
 If this machine has no config, report that machine setup is required. Starting another chat does not require another credential or server restart. Keep tokens out of prompts, logs, Git, and shell arguments.
 
@@ -23,7 +23,7 @@ When delegating, give each subagent the project and ticket ID. It registers its 
 
 Use `summary` when asked who is working across the board. It lists every project, including empty ones, and groups active claims by owner. Use `context` for work in a specific project.
 
-1. Run `context` at task start, after context replacement, and before resuming edits. Use the checkout's registered project mapping or the assigned `--project PROJECT_ID`. Linked Git worktrees automatically use the main checkout mapping; separate clones need mapping. If unmapped, get the correct project ID and explicitly `project map --project PROJECT_ID --path CHECKOUT_ROOT`.
+1. Run `context` at task start, after context replacement, and before resuming edits. Use the checkout's registered project mapping or the assigned `--project PROJECT_ID`. Linked Git worktrees automatically use the main checkout mapping; separate clones need mapping. If unmapped, find the ID with `agent-work project list` and explicitly `project map --project PROJECT_ID --path CHECKOUT_ROOT`.
 2. Inspect owners, paths, resources, progress, blockers, and freshness. Reuse this chat's existing ticket when resuming. Otherwise `task create --title TITLE --paths PATH` creates an open ticket; repeat `--paths` for repository-relative paths. Repeat `--resources NAME` for named resources such as `board:imx95`. Empty paths/resources provide visibility without conflict protection. For quiet watchers, set `--stale-after-seconds 7200` (or an appropriate positive number of seconds) on task creation or claim; an owner checkpoint can also change it.
 3. `claim TASK_ID` must succeed before editing declared paths or using declared resources. On conflict, read the holding ticket and report or choose separate authorized work. If the open ticket was too broad, claim the same ID with the correct `--paths` or `--resources`. For an abandoned open ticket, use `cancel TASK_ID --reason TEXT`. The ticket and its history remain visible.
 4. Record progress with `checkpoint TASK_ID --summary TEXT`, optionally `--blocker TEXT`. To hand back a board while keeping files, add `--resources '[]'`. On claim and checkpoint, repeat a flag or pass a JSON string array such as `--paths '["src/parser","tests/parser"]'`. Each supplied list replaces that whole list. Omitting a list keeps it. On conflict, the previous holds and progress remain intact. Checkpoints refresh owner last-seen; reads do not. Read `events --after CURSOR` to see others' updates.
@@ -37,13 +37,17 @@ agent-work --json session register --provider codex --native-chat-id ACTUAL_CHAT
 # Use the returned id as CHAT_SESSION_ID below.
 agent-work --session-id CHAT_SESSION_ID context
 agent-work --session-id CHAT_SESSION_ID task create --title 'Fix reconnect handling' --paths src/reconnect
-agent-work --session-id CHAT_SESSION_ID claim TASK_ID
+agent-work --session-id CHAT_SESSION_ID claim TASK_ID --workspace "$(hostname):$PWD"
 agent-work --session-id CHAT_SESSION_ID checkpoint TASK_ID --summary 'Reconnect fix implemented; checking outage recovery'
 agent-work --session-id CHAT_SESSION_ID done TASK_ID --summary 'Reconnect fix and outage checks complete'
 ```
 
+The optional `--workspace` note above identifies a checkout on its host. For a handoff across hosts, include a commit available in a shared repository or a link to an accessible artifact.
+
 ## Stale work and failures
 
 After the ticket's stale_after_seconds without owner activity (default 1800 seconds / 30 minutes), a working ticket is marked stale but stays owned and continues holding its paths and resources. Staleness is not permission to edit. The returning owner can checkpoint if still owner. Text context and status highlight this session’s stale claims when you read them. A different session continuing stale work must inspect the existing workspace/progress and explicitly `takeover TASK_ID --expected-revision REV --reason TEXT`. Never take over automatically. After a conflict, reread state rather than overriding it.
+
+Read `events --task TASK_ID` for previous checkpoints, workspaces and the takeover reason. Takeover preserves the holds and stale window, clears current progress and blocker, and uses the new owner's `--workspace` note if supplied. After takeover, checkpoint your next step and use `--stale-after-seconds N` on that checkpoint if the inherited window needs adjusting.
 
 If a request loses its response, inspect current context, then retry only the original session ID/action/body/revision/idempotency key reported in the error. An old replayed response is not current ownership. On service failure, report the inability to verify ownership and stop board-dependent edits; never create a competing local queue.

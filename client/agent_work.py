@@ -202,13 +202,15 @@ def resolve_project(api, path):
             if error.envelope['error']['code'] != 'not_found':
                 raise
     raise WorkError('not_found',
-                    "This checkout isn't mapped to a project; run project map --project ID or pass --project ID.",
+                    "This checkout isn't mapped to a project. Run agent-work project list to find its ID, "
+                    "then run agent-work project map --project ID or pass --project ID for this command.",
                     {'machine': api.machine, 'path': local, 'shared_path': shared})
 
 
 def globals_for(parser, defaults=False):
     opts = {} if defaults else {'default': argparse.SUPPRESS}
-    parser.add_argument('--config', type=Path, **({'default': CONFIG} if defaults else opts))
+    parser.add_argument('--config', type=Path, help='Client config path (overrides AGENT_WORK_CONFIG)',
+                        default=(os.environ.get('AGENT_WORK_CONFIG') or CONFIG) if defaults else argparse.SUPPRESS)
     parser.add_argument('--json', action='store_true', **opts)
     parser.add_argument('--project', help='Stable project ID; otherwise resolve this checkout mapping', **opts)
     parser.add_argument('--session-id', help='Chat session ID; overrides AGENT_WORK_SESSION_ID', **opts)
@@ -279,10 +281,15 @@ def parser():
                     flags.append('--progress')
                 elif (name, field) == ('release', 'reason'):
                     flags.append('--summary')
-                leaf.add_argument(*flags, default=argparse.SUPPRESS,
-                                  **({'action': 'extend', 'type': scope_values,
-                                      'help': 'Repeat for each name or pass a JSON array of strings.'} if spec.endswith('[]') else
-                                     {'type': int} if field == 'stale_after_seconds' else {}))
+                options = {}
+                if spec.endswith('[]'):
+                    options = {'action': 'extend', 'type': scope_values,
+                               'help': 'Repeat for each name or pass a JSON array of strings.'}
+                elif field == 'stale_after_seconds':
+                    options = {'type': int}
+                elif field == 'workspace':
+                    options = {'help': 'Optional handoff note, such as host and checkout path or a shared artifact link.'}
+                leaf.add_argument(*flags, default=argparse.SUPPRESS, **options)
         if name in TASK_ACTIONS or name == 'task show':
             leaf.add_argument('task_id')
         if name in ('project map', 'project resolve'):
@@ -419,15 +426,26 @@ def task_lines(task, sessions=None):
     identity = ('unowned' if owner_id is None else owner_id)
     if owner:
         identity += f" ({owner['provider']} / {owner['machine']} / chat={owner.get('native_chat_id') or '-'})"
-    return [f"{task['id']} [{task['status']}] r{task['revision']} {task['title']}",
-            f"  owner: {identity}; last_seen={task.get('owner_last_seen_at') or '-'}; stale={task['stale']}; stale_after_seconds={task.get('stale_after_seconds', 1800)}",
-            f"  paths: {json.dumps(task['paths'], ensure_ascii=False)}; workspace: {task.get('workspace') or '-'}",
-            f"  resources: {json.dumps(task.get('resources', []), ensure_ascii=False)}",
+    terminal = task['status'] in ('done', 'cancelled')
+    owner_label = 'completed by' if task['status'] == 'done' else 'owner'
+    scope_label = 'recorded ' if terminal else ''
+    heading = f"{task['id']} [{task['status']}] r{task['revision']} {task['title']}"
+    if terminal:
+        heading += ' (no current holds)'
+    return [heading,
+            f"  {owner_label}: {identity}; last_seen={task.get('owner_last_seen_at') or '-'}; stale={task['stale']}; stale_after_seconds={task.get('stale_after_seconds', 1800)}",
+            f"  {scope_label}paths: {json.dumps(task['paths'], ensure_ascii=False)}; workspace: {task.get('workspace') or '-'}",
+            f"  {scope_label}resources: {json.dumps(task.get('resources', []), ensure_ascii=False)}",
             f"  description: {task.get('description', '')}",
             f"  progress: {task['summary'] or '-'}; blocker: {task.get('blocker') or '-'}"]
 
 
-def render(value):
+def has_blocker(text):
+    # Python's isspace() includes four ASCII separators outside Unicode White_Space.
+    return any(not char.isspace() or '\x1c' <= char <= '\x1f' for char in text or '')
+
+
+def render(value, status_filter=None):
     if 'totals' in value and 'projects' in value and 'owners' in value:
         def counts(row):
             return ', '.join(f'{name}={row[name]}' for name in
@@ -443,8 +461,9 @@ def render(value):
             session = entry['session']
             lines.append(f"Owner {session['id']} ({session['provider']} / {session['machine']} / chat={session.get('native_chat_id') or '-'})")
             for task in entry['tasks']:
+                blocked = ' [blocked]' if has_blocker(task.get('blocker')) else ''
                 stale = ' [stale]' if task['stale'] else ''
-                lines.append(f"  {project_names[task['project_id']]} ({task['project_id']}): {task['id']} {task['title']}{stale}")
+                lines.append(f"  {project_names[task['project_id']]} ({task['project_id']}): {task['id']} {task['title']}{blocked}{stale}")
         return '\n'.join(lines)
     if 'project' in value and 'tasks' in value:
         sessions = {item['id']: item for item in value['sessions']}
@@ -455,7 +474,7 @@ def render(value):
         for task in value['tasks']:
             lines.extend(task_lines(task, sessions))
         if not value['tasks']:
-            lines.append('(no tasks)')
+            lines.append(f'(no {status_filter} tasks)' if status_filter else '(no tasks)')
         lines.append(f"latest_event_id: {value['latest_event_id']}")
         return '\n'.join(lines)
     if 'status' in value and 'owner_session_id' in value:
@@ -474,7 +493,7 @@ def main(argv=None):
     try:
         args = parser().parse_args(argv)
         value = execute(args)
-        print(json.dumps(value, ensure_ascii=False) if args.json else render(value))
+        print(json.dumps(value, ensure_ascii=False) if args.json else render(value, getattr(args, 'status_filter', None)))
         return 0
     except WorkError as error:
         if json_mode:

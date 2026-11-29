@@ -140,6 +140,28 @@ pub(crate) fn mutate(
         _ => Err(Error::not_found()),
     }
 }
+fn held_task_error(status: u16, code: &'static str, task: &Value, actor: &Actor) -> Error {
+    let next = if task["owner_session_id"] == actor.session_id {
+        "You own this ticket. Checkpoint to record progress or release it to hand off."
+    } else if task["stale"] == true {
+        "The claim is stale. Inspect the owner's progress, workspace and event history. \
+         If continuing this work, run takeover on this ticket with --expected-revision and --reason."
+    } else {
+        "The claim is fresh. Inspect its progress and history and wait for the owner to release it."
+    };
+    Error {
+        status,
+        code,
+        message: format!(
+            "Session {} holds ticket {} at revision {}. {next}",
+            task["owner_session_id"], task["id"], task["revision"]
+        ),
+        details: json!({
+            "task_id": task["id"], "owner_session_id": task["owner_session_id"],
+            "current_revision": task["revision"]
+        }),
+    }
+}
 fn task_action(
     db: &Connection,
     actor: &Actor,
@@ -189,9 +211,12 @@ fn task_action(
         .transpose()?;
     let mut task = load(db, "tasks", id)?;
     revision(&task, b)?;
-    freshness(&mut task, at)?;
+    prepare_task(&mut task, at)?;
     let working = task["status"] == "working";
     if matches!(action, "claim" | "cancel") {
+        if working {
+            return Err(held_task_error(409, "invalid_state", &task, actor));
+        }
         if task["status"] != "open" || !task["owner_session_id"].is_null() {
             return Err(Error::conflict(
                 "invalid_state",
@@ -207,7 +232,7 @@ fn task_action(
     if matches!(action, "checkpoint" | "release" | "complete")
         && task["owner_session_id"] != actor.session_id
     {
-        return Err(Error::forbidden());
+        return Err(held_task_error(403, "forbidden", &task, actor));
     }
     let mut event_input = b.clone();
     if b.get("paths").is_some() {
@@ -264,16 +289,10 @@ fn task_action(
         }
         "takeover" => {
             if task["owner_session_id"] == actor.session_id {
-                return Err(Error::conflict(
-                    "ownership_conflict",
-                    "Takeover requires a different session",
-                ));
+                return Err(held_task_error(409, "ownership_conflict", &task, actor));
             }
             if task["stale"] != true {
-                return Err(Error::conflict(
-                    "not_stale",
-                    "The current owner is still active",
-                ));
+                return Err(held_task_error(409, "not_stale", &task, actor));
             }
             event_input["previous_owner_session_id"] = task["owner_session_id"].clone();
             task["owner_session_id"] = json!(actor.session_id);
@@ -289,7 +308,7 @@ fn task_action(
     }
     task["updated_at"] = json!(stamp(at));
     bump(&mut task);
-    freshness(&mut task, at)?;
+    prepare_task(&mut task, at)?;
     save(db, "tasks", &task)?;
     let kind = match action {
         "claim" => "task.claimed",

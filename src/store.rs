@@ -190,6 +190,22 @@ pub(crate) fn event(
     db.execute("INSERT INTO events(project_id,task_id,actor_session_id,kind,data,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![project,task,actor,kind,serde_json::to_string(data)?,stamp(at)])?;
     Ok(())
 }
+fn scope_conflict(code: &'static str, field: &str, held: &Value, holder: &Value) -> Error {
+    Error {
+        status: 409,
+        code,
+        message: format!(
+            "Session {} holds {field} {held} on ticket {}. Inspect its progress and history. \
+             For disjoint work, retry the same requesting ticket with revised --paths or --resources. \
+             Otherwise wait for release.",
+            holder["owner_session_id"], holder["id"]
+        ),
+        details: json!({
+            "task_id": holder["id"], "owner_session_id": holder["owner_session_id"],
+            field: held, "current_revision": holder["revision"]
+        }),
+    }
+}
 pub(crate) fn check_paths(db: &Connection, task: &Value) -> Result<()> {
     for other in all(db, "tasks")? {
         if other["project_id"] != task["project_id"]
@@ -204,9 +220,7 @@ pub(crate) fn check_paths(db: &Connection, task: &Value) -> Result<()> {
                     held.as_str().ok_or_else(Error::internal)?,
                     requested.as_str().ok_or_else(Error::internal)?,
                 ) {
-                    let mut e = Error::conflict("path_conflict", "Paths overlap working work");
-                    e.details = json!({"task_id":other["id"],"owner_session_id":other["owner_session_id"],"path":held,"current_revision":other["revision"]});
-                    return Err(e);
+                    return Err(scope_conflict("path_conflict", "path", held, &other));
                 }
             }
         }
@@ -216,10 +230,12 @@ pub(crate) fn check_paths(db: &Connection, task: &Value) -> Result<()> {
                 .ok_or_else(Error::internal)?
                 .contains(held)
             {
-                let mut e =
-                    Error::conflict("resource_conflict", "Resource is held by working work");
-                e.details = json!({"task_id":other["id"],"owner_session_id":other["owner_session_id"],"resource":held,"current_revision":other["revision"]});
-                return Err(e);
+                return Err(scope_conflict(
+                    "resource_conflict",
+                    "resource",
+                    held,
+                    &other,
+                ));
             }
         }
     }
@@ -242,7 +258,7 @@ fn project_tasks(
         .into_iter()
         .filter(|t| t["project_id"] == project && status.is_none_or(|s| t["status"] == s))
         .map(|mut t| {
-            freshness(&mut t, at)?;
+            prepare_task(&mut t, at)?;
             Ok(t)
         })
         .collect()
@@ -293,7 +309,7 @@ fn server_summary(db: &Connection, at: i64) -> Result<Value> {
     )?;
     for id in working.query_map([], |row| row.get::<_, String>(0))? {
         let mut task = load(db, "tasks", &id?)?;
-        freshness(&mut task, at)?;
+        prepare_task(&mut task, at)?;
         let project = task["project_id"].as_str().ok_or_else(Error::internal)?;
         let project_counts = by_project.get_mut(project).ok_or_else(Error::internal)?;
         let blocked = i64::from(!task["blocker"].is_null());
@@ -369,7 +385,7 @@ fn read(
                 .optional()?
                 .ok_or_else(|| {
                     let mut e = Error::not_found();
-                    e.message = "This checkout isn't mapped to a project; run project map --project ID or pass --project ID".into();
+                    e.message = "This checkout isn't mapped to a project. Run project list to find the ID, then run project map --project ID or pass --project ID".into();
                     e.details = json!({"machine":machine,"path":path});
                     e
                 })?;
@@ -378,7 +394,7 @@ fn read(
         ["v1", "projects", p] => load(db, "projects", p),
         ["v1", "tasks", id] => {
             let mut task = load(db, "tasks", id)?;
-            freshness(&mut task, at)?;
+            prepare_task(&mut task, at)?;
             Ok(task)
         }
         ["v1", "projects", p, "mappings"] => {

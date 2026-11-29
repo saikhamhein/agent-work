@@ -131,6 +131,76 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(client.API(self.config).session_id, 'environment')
         self.assertEqual(client.API(self.config, 'explicit').session_id, 'explicit')
 
+    def test_config_selection_uses_explicit_then_environment_then_default(self):
+        home = Path(self.tmp.name)
+        default = home / '.config/agent-work/client.json'
+        default.parent.mkdir(parents=True)
+        default.write_text(json.dumps(dict(self.settings, token='default-test-token')))
+        default.chmod(0o600)
+        missing = str(home / 'missing.json')
+        malformed = home / 'malformed.json'
+        malformed.write_text('{')
+        malformed.chmod(0o600)
+        flag = ['--config', str(self.config)]
+        cases = [
+            (None, ['session', 'show'], 'default-test-token'),
+            (str(self.config), ['session', 'show'], self.settings['token']),
+            (missing, ['session', 'show'], None),
+            (str(malformed), ['session', 'show'], None),
+            (missing, [*flag, 'session', 'show'], self.settings['token']),
+            (missing, ['session', *flag, 'show'], self.settings['token']),
+            (missing, ['session', 'show', *flag], self.settings['token']),
+        ]
+        for selected, args, expected_token in cases:
+            with self.subTest(selected=selected, args=args):
+                env = dict(os.environ, HOME=str(home))
+                env.pop('AGENT_WORK_CONFIG', None)
+                if selected is not None:
+                    env['AGENT_WORK_CONFIG'] = selected
+                self.calls.clear()
+                result = subprocess.run(
+                    [sys.executable, str(Path(client.__file__).with_name('agent-work')), '--json', *args],
+                    env=env, capture_output=True, text=True, timeout=10)
+                if expected_token is None:
+                    self.assertEqual(len(self.calls), 0)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(json.loads(result.stdout)['error']['code'], 'configuration_error')
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(len(self.calls), 1)
+                    self.assertTrue(self.calls[0][3]['Authorization'] == 'Bearer ' + expected_token,
+                                    'The request used credentials from the wrong config')
+
+    def test_summary_marks_blocked_and_stale_on_each_owners_ticket(self):
+        owners = [
+            {'session': SESSION, 'tasks': [
+                dict(TASK, id='ticket-a', stale=False),
+                dict(TASK, id='ticket-b', blocker=' \t'),
+            ]},
+            {'session': dict(SESSION, id='other-owner'), 'tasks': [
+                dict(TASK, id='ticket-c', owner_session_id='other-owner'),
+                dict(TASK, id='ticket-d', owner_session_id='other-owner', blocker=None, stale=False),
+            ]},
+        ]
+        counts = {'working': 4, 'blocked': 2, 'stale': 2}
+        summary = {'as_of': TASK['updated_at'], 'totals': counts, 'owners': owners,
+                   'projects': [{'project': PROJECT, 'counts': counts}]}
+        self.handler = lambda method, path, body: (200, summary) if path == '/v1/summary' else None
+        code, text, _ = self.invoke('summary', json_mode=False)
+        self.assertEqual(code, 0, text)
+        owner = None
+        rows = {}
+        for line in text.splitlines():
+            if line.startswith('Owner '):
+                owner = line.split()[1]
+            for ticket in ('ticket-a', 'ticket-b', 'ticket-c', 'ticket-d'):
+                if ticket in line:
+                    rows[ticket] = (owner, '[blocked]' in line, '[stale]' in line)
+        self.assertEqual(rows, {
+            'ticket-a': ('session', True, False), 'ticket-b': ('session', False, True),
+            'ticket-c': ('other-owner', True, True), 'ticket-d': ('other-owner', False, False),
+        })
+
     def test_missing_session_requires_explicit_selection_except_health(self):
         os.environ.pop('AGENT_WORK_SESSION_ID')
         original = self.config.read_bytes()
@@ -512,6 +582,18 @@ class ClientTests(unittest.TestCase):
                 *(['--reason', 'Inspected'] if code_name == 'not_stale' else []))
             self.assertEqual((code, result), (1, envelope))
         self.assertEqual(sum(c[0] == 'POST' for c in self.calls), 3)
+
+    def test_summary_blocker_marker_matches_unicode_whitespace_counts(self):
+        for blocker, count in (('\x1c', 1), ('\x1d', 1), ('\x1e', 1), ('\x1f', 1), ('\u2003', 0)):
+            with self.subTest(blocker=ascii(blocker)):
+                counts = {'working': 1, 'blocked': count}
+                summary = {'as_of': TASK['updated_at'], 'totals': counts,
+                           'projects': [{'project': PROJECT, 'counts': counts}],
+                           'owners': [{'session': SESSION, 'tasks': [dict(TASK, blocker=blocker)]}]}
+                text = client.render(summary)
+                self.assertIn(f'blocked={count}', text)
+                owner_row = next(line for line in text.splitlines() if TASK['title'] in line)
+                self.assertEqual(owner_row.count('[blocked]'), count)
 
     def test_text_status_shows_real_owner_paths_progress_blocker_and_freshness(self):
         owner = dict(SESSION, id='other-owner', provider='claude', machine='other-machine', native_chat_id='other-chat')

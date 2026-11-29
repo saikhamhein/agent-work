@@ -136,8 +136,8 @@ class BoardCLI(unittest.TestCase):
                          'Secret leaked; output suppressed')
         return result
 
-    def call(self, actor, *args, body=None, error=None):
-        result = self.invoke(actor, *args, body=body)
+    def call(self, actor, *args, body=None, error=None, select_project=True):
+        result = self.invoke(actor, *args, body=body, select_project=select_project)
         try:
             value = json.loads(result.stdout)
         except ValueError:
@@ -151,6 +151,46 @@ class BoardCLI(unittest.TestCase):
 
     def task(self, title, paths):
         return self.call('a', 'task', 'create', body={'title': title, 'paths': paths})
+
+    def test_summary_ignores_existing_blank_blockers_without_rewriting_tasks_or_history(self):
+        blockers = {}
+        for actor, blocker in [('a', ''), ('b', ' \t\n')]:
+            ticket = self.task(f'Legacy claim {actor}', [])['id']
+            self.call(actor, 'claim', ticket)
+            blockers[ticket] = blocker
+        events = self.call('a', 'events')
+        self.stop()
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
+            for ticket, blocker in blockers.items():
+                db.execute("UPDATE tasks SET body=json_set(body, '$.blocker', ?) WHERE id=?",
+                           (blocker, ticket))
+            stored = db.execute('SELECT id, body FROM tasks ORDER BY id').fetchall()
+        self.start()
+        summary = self.call('b', 'summary', select_project=False)
+        self.assertEqual(self.call('b', 'events'), events)
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute('SELECT id, body FROM tasks ORDER BY id').fetchall(), stored)
+        for counts in (summary['totals'], summary['projects'][0]['counts']):
+            self.assertEqual((counts['working'], counts['blocked']), (2, 0))
+
+    def test_checkpoint_blocker_omission_null_and_blank(self):
+        ticket = self.task('Wait for equipment', [])['id']
+        self.call('a', 'claim', ticket)
+        for clear in (None, '', ' \t\n'):
+            with self.subTest(clear=clear):
+                self.call('a', 'checkpoint', ticket, '--summary', 'Waiting', '--blocker', 'Need probe')
+                kept = self.call('a', 'checkpoint', ticket, '--summary', 'Still waiting')
+                self.assertEqual(kept['blocker'], 'Need probe')
+                # Submit raw JSON so CLI-side cleanup cannot hide a server regression.
+                body = {'expected_revision': kept['revision'], 'summary': 'Probe ready', 'blocker': clear}
+                request = urllib.request.Request(
+                    f'{self.url}/v1/tasks/{ticket}/checkpoint', data=json.dumps(body).encode(), headers={
+                        'Authorization': 'Bearer ' + self.tokens['a'], 'X-Agent-Session': self.ids['a'],
+                        'Content-Type': 'application/json', 'Idempotency-Key': str(uuid.uuid4())})
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(request, timeout=5) as response:
+                    self.assertIsNone(json.load(response)['blocker'])
+                self.assertIsNone(self.call('b', 'task', 'show', ticket)['blocker'])
 
     def test_correct_claim_and_handoff_only_the_board(self):
         holder = self.call('a', 'task', 'create', '--title', 'License',
