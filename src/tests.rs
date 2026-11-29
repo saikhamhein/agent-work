@@ -363,6 +363,10 @@ async fn simultaneous_claims_are_atomic_and_paths_hold_until_release() {
     let result = f.action("carol", &blocked, "claim", json!({})).await;
     assert_eq!(result.1["error"]["details"]["task_id"], t["id"]);
     assert_eq!(result.1["error"]["details"]["path"], "src");
+    let hint = result.1["error"]["message"].as_str().unwrap();
+    for part in [t["id"].as_str().unwrap(), "disjoint", "--paths", "release"] {
+        assert!(hint.contains(part), "{hint}");
+    }
     err(result, 409, "path_conflict");
     assert_eq!(f.task(&blocked).await, blocked);
     let disjoint = f.create(json!(["src2/a"])).await;
@@ -403,6 +407,22 @@ async fn stale_is_advisory_reads_are_pure_and_takeover_fences_previous_owner() {
         )
         .await;
     }
+    let claim = f.action("bob", &t, "claim", json!({})).await;
+    let hint = claim.1["error"]["message"].as_str().unwrap();
+    for part in [
+        "alice",
+        "history",
+        "takeover",
+        "--expected-revision",
+        "--reason",
+    ] {
+        assert!(hint.contains(part), "{hint}");
+    }
+    assert_eq!(
+        claim.1["error"]["details"]["current_revision"],
+        t["revision"]
+    );
+    err(claim, 409, "invalid_state");
     assert_eq!(before, f.stored(&t));
     assert_eq!(f.events().await, events);
     let blocked = f.create(json!(["src/a"])).await;
@@ -823,17 +843,17 @@ fn schema_versions_config_and_stale_boundary() {
     );
     assert!(toml::from_str::<Token>(&token).is_err());
     let mut task = json!({"status":"working","owner_last_seen_at":crate::model::stamp(1000)});
-    crate::model::freshness(&mut task, 2799).unwrap();
+    crate::model::prepare_task(&mut task, 2799).unwrap();
     assert_eq!(task["stale"], false);
-    crate::model::freshness(&mut task, 2800).unwrap();
+    crate::model::prepare_task(&mut task, 2800).unwrap();
     assert_eq!(task["stale"], true);
     task["stale_after_seconds"] = json!(7200);
-    crate::model::freshness(&mut task, 8199).unwrap();
+    crate::model::prepare_task(&mut task, 8199).unwrap();
     assert_eq!(task["stale"], false);
-    crate::model::freshness(&mut task, 8200).unwrap();
+    crate::model::prepare_task(&mut task, 8200).unwrap();
     assert_eq!(task["stale"], true);
     task["status"] = json!("done");
-    crate::model::freshness(&mut task, 10000).unwrap();
+    crate::model::prepare_task(&mut task, 10000).unwrap();
     assert_eq!(task["stale"], false);
 }
 
@@ -987,6 +1007,10 @@ async fn named_resources_are_atomic_exact_project_scoped_and_follow_ownership() 
     let conflict = f.action("carol", &waiting, "claim", json!({})).await;
     assert_eq!(conflict.1["error"]["details"]["resource"], "board:imx95");
     assert_eq!(conflict.1["error"]["details"]["owner_session_id"], owner);
+    let hint = conflict.1["error"]["message"].as_str().unwrap();
+    for part in [actor, "board:imx95", "disjoint", "--resources"] {
+        assert!(hint.contains(part), "{hint}");
+    }
     err(conflict, 409, "resource_conflict");
     assert_eq!(f.task(&waiting).await["status"], "open");
     let held = ok(
@@ -1088,11 +1112,39 @@ async fn legacy_tasks_default_without_mutating_reads_and_mapping_errors_are_acti
     .await;
     assert_eq!(status, 404);
     assert_eq!(error["error"]["code"], "not_found");
-    assert!(
-        error["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("project map")
-    );
+    let hint = error["error"]["message"].as_str().unwrap();
+    for part in ["project list", "project map", "--project"] {
+        assert!(hint.contains(part), "{hint}");
+    }
     assert_eq!(error["error"]["details"]["path"], "/unmapped");
+}
+
+#[tokio::test]
+async fn clearing_blocker_preserves_event_input_and_legacy_retry_snapshot() {
+    let f = Fixture::new().await;
+    let task = f.create(json!([])).await;
+    let task = ok(f.action("alice", &task, "claim", json!({})).await, 200);
+    let path = format!("/v1/tasks/{}/checkpoint", task["id"].as_str().unwrap());
+    let body =
+        json!({"expected_revision":task["revision"],"summary":"Continuing","blocker":"\u{3000}"});
+    let key = Some("clear-blocker");
+    let result = ok(
+        request(&f.app, "alice", "POST", &path, body.clone(), key).await,
+        200,
+    );
+    assert_eq!(result["blocker"], Value::Null);
+    let events = f.events().await;
+    let last = events["items"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["data"]["blocker"], body["blocker"]);
+
+    // A pre-fix checkpoint would have cached the blank string it originally returned.
+    let db = Connection::open(&f.path).unwrap();
+    db.execute("UPDATE idempotency SET response=json_set(response,'$.blocker',?1) WHERE session_id='alice' AND key='clear-blocker'", [body["blocker"].as_str().unwrap()]).unwrap();
+    let replay = ok(
+        request(&f.app, "alice", "POST", &path, body.clone(), key).await,
+        200,
+    );
+    assert_eq!(replay["blocker"], body["blocker"]);
+    assert_eq!(f.task(&task).await, result);
+    assert_eq!(f.events().await, events);
 }

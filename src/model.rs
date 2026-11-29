@@ -134,7 +134,10 @@ pub fn revision(obj: &Value, body: &Value) -> Result<()> {
         .filter(|n| *n > 0)
         .ok_or_else(|| Error::invalid("expected_revision must be a positive integer"))?;
     if obj["revision"].as_i64() != Some(requested) {
-        let mut e = Error::conflict("revision_conflict", "Object revision changed");
+        let mut e = Error::conflict(
+            "revision_conflict",
+            "Revision changed. Inspect the current state before choosing an expected revision for a new action.",
+        );
         e.details = json!({"current_revision":obj["revision"]});
         return Err(e);
     }
@@ -143,9 +146,15 @@ pub fn revision(obj: &Value, body: &Value) -> Result<()> {
 pub fn bump(obj: &mut Value) {
     obj["revision"] = json!(obj["revision"].as_i64().unwrap() + 1);
 }
-pub fn freshness(task: &mut Value, at: i64) -> Result<()> {
-    // Existing schema-2 task bodies predate these additive fields. Reads supply
-    // defaults without rewriting records, events or cached retry responses.
+pub fn prepare_task(task: &mut Value, at: i64) -> Result<()> {
+    // Normalize the current task view in memory. Events and cached retries retain
+    // their original payloads.
+    if task["blocker"]
+        .as_str()
+        .is_some_and(|s| s.trim().is_empty())
+    {
+        task["blocker"] = Value::Null;
+    }
     if task.get("resources").is_none() {
         task["resources"] = json!([]);
     }
