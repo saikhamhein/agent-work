@@ -162,6 +162,113 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn summary_counts_all_projects_and_groups_current_claims() {
+    let f = Fixture::new().await;
+    let shared = get(&f.app, "alice", &format!("/v1/projects/{}", f.project)).await;
+    let other = ok(
+        post(&f.app, "alice", "/v1/projects", json!({"name":"other"})).await,
+        201,
+    );
+    let empty = ok(
+        post(&f.app, "alice", "/v1/projects", json!({"name":"empty"})).await,
+        201,
+    );
+    let other_tasks = format!("/v1/projects/{}/tasks", other["id"].as_str().unwrap());
+
+    f.create(json!([])).await;
+    let abandoned = f.create(json!([])).await;
+    ok(
+        f.action("bob", &abandoned, "cancel", json!({"reason":"duplicate"}))
+            .await,
+        200,
+    );
+    let done = f.create(json!([])).await;
+    let done = ok(f.action("alice", &done, "claim", json!({})).await, 200);
+    ok(
+        f.action("alice", &done, "complete", json!({"summary":"finished"}))
+            .await,
+        200,
+    );
+
+    let overdue = f.create(json!([])).await;
+    let overdue = ok(f.action("bob", &overdue, "claim", json!({})).await, 200);
+    ok(
+        f.action(
+            "bob",
+            &overdue,
+            "checkpoint",
+            json!({"summary":"waiting","blocker":"need input"}),
+        )
+        .await,
+        200,
+    );
+    f.stale(&overdue);
+    let overdue = f.task(&overdue).await;
+    let stored = f.stored(&overdue);
+    let events = f.events().await;
+
+    let fresh = ok(
+        post(&f.app, "alice", &other_tasks, json!({"title":"fresh"})).await,
+        201,
+    );
+    let fresh = ok(f.action("bob", &fresh, "claim", json!({})).await, 200);
+    let second_owner = ok(
+        post(
+            &f.app,
+            "alice",
+            &other_tasks,
+            json!({"title":"second owner"}),
+        )
+        .await,
+        201,
+    );
+    let second_owner = ok(
+        f.action("carol", &second_owner, "claim", json!({})).await,
+        200,
+    );
+
+    let summary = get(&f.app, "alice", "/v1/summary").await;
+    assert!(chrono::DateTime::parse_from_rfc3339(summary["as_of"].as_str().unwrap()).is_ok());
+    assert_eq!(
+        summary["totals"],
+        json!({"open":1,"working":3,"done":1,"cancelled":1,"blocked":1,"stale":1})
+    );
+    let projects = summary["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 3);
+    for (project, counts) in [
+        (
+            shared,
+            json!({"open":1,"working":1,"done":1,"cancelled":1,"blocked":1,"stale":1}),
+        ),
+        (
+            other,
+            json!({"open":0,"working":2,"done":0,"cancelled":0,"blocked":0,"stale":0}),
+        ),
+        (
+            empty,
+            json!({"open":0,"working":0,"done":0,"cancelled":0,"blocked":0,"stale":0}),
+        ),
+    ] {
+        assert!(projects.contains(&json!({"project":project,"counts":counts})));
+    }
+    let mut bob_tasks = [overdue.clone(), fresh];
+    bob_tasks.sort_by(|left, right| {
+        let left_key = (left["created_at"].as_str(), left["id"].as_str());
+        let right_key = (right["created_at"].as_str(), right["id"].as_str());
+        left_key.cmp(&right_key)
+    });
+    assert_eq!(
+        summary["owners"],
+        json!([
+            {"session": get(&f.app, "bob", "/v1/sessions/me").await, "tasks":bob_tasks},
+            {"session": get(&f.app, "carol", "/v1/sessions/me").await, "tasks":[second_owner]}
+        ])
+    );
+    assert_eq!(f.stored(&overdue), stored);
+    assert_eq!(f.events().await, events);
+}
+
+#[tokio::test]
 async fn ownership_visibility_progress_release_and_completion() {
     let f = Fixture::new().await;
     let t = f.create(json!(["src/a"])).await;
@@ -169,7 +276,7 @@ async fn ownership_visibility_progress_release_and_completion() {
     assert!(t["owner_session_id"].is_null());
     assert_eq!(t["description"], "");
     assert_eq!(t["summary"], "");
-    assert_eq!(t.as_object().unwrap().len(), 15);
+    assert_eq!(t.as_object().unwrap().len(), 17);
     let t = ok(
         f.action(
             "alice",
@@ -568,6 +675,24 @@ async fn event_failure_rolls_back_task_and_response_and_retry_can_succeed() {
 async fn defaults_validation_removed_routes_and_identity_permissions() {
     let f = Fixture::new().await;
     err(
+        request(&f.app, "unknown", "GET", "/v1/summary", json!({}), None).await,
+        401,
+        "unauthorized",
+    );
+    err(
+        request(
+            &f.app,
+            "unregistered",
+            "GET",
+            "/v1/summary",
+            json!({}),
+            None,
+        )
+        .await,
+        403,
+        "forbidden",
+    );
+    err(
         post(&f.app, "unregistered", "/v1/projects", json!({"name":"x"})).await,
         403,
         "forbidden",
@@ -618,12 +743,7 @@ async fn defaults_validation_removed_routes_and_identity_permissions() {
             "invalid_request",
         );
     }
-    for field in [
-        "priority",
-        "dependencies",
-        "acceptance_criteria",
-        "resources",
-    ] {
+    for field in ["priority", "dependencies", "acceptance_criteria"] {
         let mut body = json!({"title":"bad"});
         body[field] = json!([]);
         err(
@@ -651,7 +771,6 @@ async fn defaults_validation_removed_routes_and_identity_permissions() {
         "submit",
         "integrate",
         "recover",
-        "cancel",
     ] {
         err(
             request(
@@ -708,7 +827,272 @@ fn schema_versions_config_and_stale_boundary() {
     assert_eq!(task["stale"], false);
     crate::model::freshness(&mut task, 2800).unwrap();
     assert_eq!(task["stale"], true);
+    task["stale_after_seconds"] = json!(7200);
+    crate::model::freshness(&mut task, 8199).unwrap();
+    assert_eq!(task["stale"], false);
+    crate::model::freshness(&mut task, 8200).unwrap();
+    assert_eq!(task["stale"], true);
     task["status"] = json!("done");
     crate::model::freshness(&mut task, 10000).unwrap();
     assert_eq!(task["stale"], false);
+}
+
+#[tokio::test]
+async fn custom_stale_window_is_persisted_owner_controlled_and_used_for_takeover() {
+    let f = Fixture::new().await;
+    let t = ok(
+        post(
+            &f.app,
+            "alice",
+            &format!("/v1/projects/{}/tasks", f.project),
+            json!({"title":"Watch merges", "stale_after_seconds":7200}),
+        )
+        .await,
+        201,
+    );
+    assert_eq!(t["resources"], json!([]));
+    let t = ok(f.action("alice", &t, "claim", json!({})).await, 200);
+    let seen = crate::model::stamp(crate::model::now() - 3600);
+    Connection::open(&f.path)
+        .unwrap()
+        .execute(
+            "UPDATE tasks SET body=json_set(body,'$.owner_last_seen_at',?1) WHERE id=?2",
+            [&seen, t["id"].as_str().unwrap()],
+        )
+        .unwrap();
+    assert_eq!(f.task(&t).await["stale"], false);
+    err(
+        f.action("bob", &t, "takeover", json!({"reason":"Continue"}))
+            .await,
+        409,
+        "not_stale",
+    );
+    err(
+        f.action(
+            "bob",
+            &t,
+            "checkpoint",
+            json!({"summary":"Change", "stale_after_seconds":1}),
+        )
+        .await,
+        403,
+        "forbidden",
+    );
+    let t = ok(
+        f.action(
+            "alice",
+            &t,
+            "checkpoint",
+            json!({"summary":"Still watching", "stale_after_seconds":10800}),
+        )
+        .await,
+        200,
+    );
+    let restarted = router(f.config.clone(), Store::open(&f.path).unwrap());
+    assert_eq!(
+        get(
+            &restarted,
+            "alice",
+            &format!("/v1/tasks/{}", t["id"].as_str().unwrap())
+        )
+        .await["stale_after_seconds"],
+        10800
+    );
+    let t = ok(
+        f.action("alice", &t, "release", json!({"reason":"Handoff"}))
+            .await,
+        200,
+    );
+    assert_eq!(t["stale_after_seconds"], 10800);
+    let t = ok(
+        f.action("bob", &t, "claim", json!({"stale_after_seconds":3600}))
+            .await,
+        200,
+    );
+    assert_eq!(t["stale_after_seconds"], 3600);
+    for invalid in [
+        json!(null),
+        json!(0),
+        json!(-1),
+        json!(true),
+        json!(1.5),
+        json!("7200"),
+        json!([]),
+        json!(u64::MAX),
+    ] {
+        err(
+            post(
+                &f.app,
+                "alice",
+                &format!("/v1/projects/{}/tasks", f.project),
+                json!({"title":"Invalid window", "stale_after_seconds":invalid}),
+            )
+            .await,
+            400,
+            "invalid_request",
+        );
+        err(
+            f.action(
+                "bob",
+                &t,
+                "checkpoint",
+                json!({"summary":"Invalid window", "stale_after_seconds":invalid}),
+            )
+            .await,
+            400,
+            "invalid_request",
+        );
+    }
+    assert_eq!(f.task(&t).await, t);
+}
+
+#[tokio::test]
+async fn named_resources_are_atomic_exact_project_scoped_and_follow_ownership() {
+    let f = Fixture::new().await;
+    let route = format!("/v1/projects/{}/tasks", f.project);
+    let a = ok(
+        post(
+            &f.app,
+            "alice",
+            &route,
+            json!({"title":"Board", "resources":["board:imx95", "board:imx95"]}),
+        )
+        .await,
+        201,
+    );
+    let b = ok(
+        post(
+            &f.app,
+            "bob",
+            &route,
+            json!({"title":"Same board", "resources":["board:imx95"]}),
+        )
+        .await,
+        201,
+    );
+    assert_eq!(a["paths"], json!([]));
+    assert_eq!(a["resources"], json!(["board:imx95"]));
+    let (ra, rb) = tokio::join!(
+        f.action("alice", &a, "claim", json!({})),
+        f.action("bob", &b, "claim", json!({}))
+    );
+    assert_eq!([ra.0, rb.0].into_iter().filter(|s| *s == 200).count(), 1);
+    let (held, waiting, actor) = if ra.0 == 200 {
+        (ra.1, b, "alice")
+    } else {
+        (rb.1, a, "bob")
+    };
+    let owner = held["owner_session_id"].clone();
+    f.stale(&held);
+    let conflict = f.action("carol", &waiting, "claim", json!({})).await;
+    assert_eq!(conflict.1["error"]["details"]["resource"], "board:imx95");
+    assert_eq!(conflict.1["error"]["details"]["owner_session_id"], owner);
+    err(conflict, 409, "resource_conflict");
+    assert_eq!(f.task(&waiting).await["status"], "open");
+    let held = ok(
+        f.action(
+            "carol",
+            &held,
+            "takeover",
+            json!({"reason":"Inspected board"}),
+        )
+        .await,
+        200,
+    );
+    err(
+        f.action(actor, &waiting, "claim", json!({})).await,
+        409,
+        "resource_conflict",
+    );
+    let _released = ok(
+        f.action("carol", &held, "release", json!({"reason":"Board free"}))
+            .await,
+        200,
+    );
+    let waiting = ok(f.action(actor, &waiting, "claim", json!({})).await, 200);
+    ok(
+        f.action(
+            actor,
+            &waiting,
+            "complete",
+            json!({"summary":"Deployment finished"}),
+        )
+        .await,
+        200,
+    );
+    ok(f.action("alice", &_released, "claim", json!({})).await, 200);
+    // Resource names have exact equality, independent of filesystem paths.
+    let distinct = ok(post(&f.app, "alice", &route, json!({"title":"Distinct", "paths":["."], "resources":["board:imx95/other", "board:IMX95"]})).await, 201);
+    ok(f.action("bob", &distinct, "claim", json!({})).await, 200);
+    let p = ok(
+        post(&f.app, "alice", "/v1/projects", json!({"name":"Other"})).await,
+        201,
+    );
+    let other = ok(
+        post(
+            &f.app,
+            "alice",
+            &format!("/v1/projects/{}/tasks", p["id"].as_str().unwrap()),
+            json!({"title":"Other board", "resources":["board:imx95"]}),
+        )
+        .await,
+        201,
+    );
+    ok(f.action("bob", &other, "claim", json!({})).await, 200);
+    for invalid in [
+        json!(null),
+        json!("board:imx95"),
+        json!([""]),
+        json!([" board:x"]),
+        json!(["board:x\n"]),
+        json!([1]),
+        json!(["\u{0000}"]),
+    ] {
+        err(
+            post(
+                &f.app,
+                "alice",
+                &route,
+                json!({"title":"Bad", "resources":invalid}),
+            )
+            .await,
+            400,
+            "invalid_request",
+        );
+    }
+}
+
+#[tokio::test]
+async fn legacy_tasks_default_without_mutating_reads_and_mapping_errors_are_actionable() {
+    let f = Fixture::new().await;
+    let t = f.create(json!([])).await;
+    Connection::open(&f.path).unwrap().execute(
+        "UPDATE tasks SET body=json_remove(body,'$.resources','$.stale_after_seconds') WHERE id=?1",
+        [t["id"].as_str().unwrap()]).unwrap();
+    let before = f.stored(&t);
+    let events = f.events().await;
+    assert_eq!(f.task(&t).await, t);
+    assert_eq!(f.stored(&t), before);
+    assert_eq!(f.events().await, events);
+    let t = ok(f.action("alice", &t, "claim", json!({})).await, 200);
+    assert_eq!(t["resources"], json!([]));
+    assert_eq!(t["stale_after_seconds"], 1800);
+    let (status, error) = request(
+        &f.app,
+        "alice",
+        "GET",
+        "/v1/projects/resolve?machine=alice&path=/unmapped",
+        json!({}),
+        None,
+    )
+    .await;
+    assert_eq!(status, 404);
+    assert_eq!(error["error"]["code"], "not_found");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("project map")
+    );
+    assert_eq!(error["error"]["details"]["path"], "/unmapped");
 }

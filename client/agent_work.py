@@ -136,8 +136,8 @@ class API:
         return current
 
 
-def checkout_root(path):
-    """Resolve this checkout's root, never the common Git directory or a remote name."""
+def checkout_root(path, shared=True):
+    """Find the main checkout through Git's common directory, including linked worktrees."""
     resolved = str(Path(path).expanduser().resolve())
     if not Path(resolved).is_dir():
         raise WorkError('invalid_request', 'Checkout path must be an existing directory.')
@@ -146,7 +146,64 @@ def checkout_root(path):
                                 capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return resolved
-    return str(Path(result.stdout.strip()).resolve()) if result.returncode == 0 else resolved
+    if result.returncode != 0:
+        return resolved
+    root = str(Path(result.stdout.strip()).resolve())
+    if not shared:
+        return root
+    try:
+        common = subprocess.run(['git', '-C', root, 'rev-parse', '--git-common-dir'],
+                                capture_output=True, text=True, timeout=5)
+        if common.returncode != 0:
+            return root
+        common_path = (Path(root) / common.stdout.strip()).resolve()
+        worktrees = subprocess.run(['git', '--git-dir', str(common_path),
+                                   'worktree', 'list', '--porcelain', '-z'],
+                                  capture_output=True, text=True, timeout=5)
+        # Git lists the main checkout first. A bare main repository has no
+        # checkout, so its common directory itself is the stable mapping key.
+        if worktrees.returncode == 0:
+            first = worktrees.stdout.split('\0\0', 1)[0].split('\0')
+            if 'bare' in first:
+                return str(common_path)
+            if first[0].startswith('worktree '):
+                return str(Path(first[0][len('worktree '):]).resolve())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return root
+
+
+def mapping_candidates(local, shared):
+    yield from dict.fromkeys((local, shared))
+    # A submodule's first worktree record can point at its separate Git
+    # directory. Before shared mapping keys, clients mapped its checkout.
+    metadata = Path(shared)
+    if (metadata / 'HEAD').is_file() and (metadata / 'config').is_file():
+        try:
+            setting = subprocess.run(['git', '--git-dir', shared, 'config', '--local',
+                                      '--path', '--get', 'core.worktree'],
+                                     capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return
+        if setting.returncode == 0 and setting.stdout.rstrip('\n'):
+            main = str((metadata / setting.stdout.rstrip('\n')).resolve())
+            if main not in (local, shared):
+                yield main
+
+
+def resolve_project(api, path):
+    local = checkout_root(path, shared=False)
+    shared = checkout_root(path)
+    for root in mapping_candidates(local, shared):
+        query = urllib.parse.urlencode({'machine': api.machine, 'path': root})
+        try:
+            return api.call('GET', '/projects/resolve?' + query)
+        except WorkError as error:
+            if error.envelope['error']['code'] != 'not_found':
+                raise
+    raise WorkError('not_found',
+                    "This checkout isn't mapped to a project; run project map --project ID or pass --project ID.",
+                    {'machine': api.machine, 'path': local, 'shared_path': shared})
 
 
 def globals_for(parser, defaults=False):
@@ -161,15 +218,34 @@ def globals_for(parser, defaults=False):
 SCHEMAS = {
     'project create': ('name',), 'project map': ('checkout_path',),
     'session register': ('provider', 'native_chat_id'),
-    'task create': ('title', 'description', 'paths[]', 'workspace'),
-    'claim': ('workspace',), 'checkpoint': ('summary', 'blocker', 'workspace'),
+    'task create': ('title', 'description', 'paths[]', 'resources[]', 'stale_after_seconds', 'workspace'),
+    'claim': ('workspace', 'stale_after_seconds', 'paths[]', 'resources[]'),
+    'checkpoint': ('summary', 'blocker', 'workspace', 'stale_after_seconds', 'paths[]', 'resources[]'),
+    'cancel': ('reason',),
     'release': ('reason',), 'complete': ('summary',), 'takeover': ('reason', 'workspace'),
 }
 REQUIRED = {'project create': 'name', 'session register': 'provider',
             'task create': 'title', 'checkpoint': 'summary', 'release': 'reason',
-            'complete': 'summary', 'takeover': 'reason'}
+            'complete': 'summary', 'takeover': 'reason', 'cancel': 'reason'}
 CREATIONS = ('project create', 'session register', 'task create')
-TASK_ACTIONS = ('claim', 'checkpoint', 'release', 'complete', 'takeover')
+TASK_ACTIONS = ('claim', 'checkpoint', 'release', 'complete', 'takeover', 'cancel')
+# `done` is `complete` under a name Bash does not treat as a builtin.
+ALIASES = {'done': 'complete'}
+
+
+def scope_values(value):
+    """Each flag accepts a literal name or a JSON array of names."""
+    if not value.lstrip().startswith('['):
+        return [value]
+    try:
+        names = json.loads(value)
+    except ValueError:
+        if value.lstrip()[1:].lstrip().startswith('"'):
+            raise argparse.ArgumentTypeError('Expected a JSON array of strings. Use --file for a literal name.') from None
+        return [value]  # Brackets may be part of a file or resource name.
+    if not all(isinstance(name, str) for name in names):
+        raise argparse.ArgumentTypeError('Expected a JSON array of strings. Use --file for a literal name.')
+    return names
 
 
 def parser():
@@ -178,15 +254,18 @@ def parser():
     commands = root.add_subparsers(dest='command', required=True)
     leaves = {}
     for name, actions in {'project': ('create', 'list', 'show', 'map', 'resolve'),
-                          'session': ('register', 'show'), 'task': ('create',)}.items():
+                          'session': ('register', 'show'), 'task': ('create', 'show')}.items():
         family = commands.add_parser(name)
         globals_for(family)
         subs = family.add_subparsers(dest='action', required=True)
         for action in actions:
             leaves[name + ' ' + action] = subs.add_parser(action)
-    for name in ('context', 'status', 'events', *TASK_ACTIONS):
+    for name in ('context', 'status', 'summary', 'events', *TASK_ACTIONS):
         leaves[name] = commands.add_parser(name)
-    for name, leaf in leaves.items():
+    for alias, name in ALIASES.items():
+        leaves[alias] = commands.add_parser(alias, description=f'Same as {name}.')
+    for alias, leaf in leaves.items():
+        name = ALIASES.get(alias, alias)
         globals_for(leaf)
         leaf.set_defaults(operation=name)
         if name in SCHEMAS:
@@ -195,16 +274,23 @@ def parser():
             leaf.add_argument('--expected-revision', type=int)
             for spec in SCHEMAS[name]:
                 field = spec.removesuffix('[]')
-                leaf.add_argument('--' + field.replace('_', '-'), default=argparse.SUPPRESS,
-                                  **({'action': 'append'} if spec.endswith('[]') else {}))
-        if name in TASK_ACTIONS:
+                flags = ['--' + field.replace('_', '-')]
+                if (name, field) == ('checkpoint', 'summary'):
+                    flags.append('--progress')
+                elif (name, field) == ('release', 'reason'):
+                    flags.append('--summary')
+                leaf.add_argument(*flags, default=argparse.SUPPRESS,
+                                  **({'action': 'extend', 'type': scope_values,
+                                      'help': 'Repeat for each name or pass a JSON array of strings.'} if spec.endswith('[]') else
+                                     {'type': int} if field == 'stale_after_seconds' else {}))
+        if name in TASK_ACTIONS or name == 'task show':
             leaf.add_argument('task_id')
         if name in ('project map', 'project resolve'):
             leaf.add_argument('--path', default='.', help='Checkout or directory within it')
         if name == 'status':
             selection = leaf.add_mutually_exclusive_group()
             selection.add_argument('--task', dest='task_id')
-            selection.add_argument('--status', choices=('open', 'working', 'done'), dest='status_filter')
+            selection.add_argument('--status', choices=('open', 'working', 'done', 'cancelled'), dest='status_filter')
         if name == 'events':
             leaf.add_argument('--after', type=int, default=0)
             leaf.add_argument('--limit', type=int, default=100)
@@ -239,6 +325,9 @@ def input_body(args):
         raise WorkError('invalid_request', 'expected_revision must be a positive integer.')
     if args.operation in CREATIONS and 'expected_revision' in body:
         raise WorkError('invalid_request', 'Creation does not accept expected_revision.')
+    if 'stale_after_seconds' in body and (type(body['stale_after_seconds']) is not int or
+            not 1 <= body['stale_after_seconds'] <= 9223372036854775807):
+        raise WorkError('invalid_request', 'stale_after_seconds must be a positive 64-bit integer.')
     return body
 
 
@@ -246,8 +335,7 @@ def project_id(api, args):
     selected = args.project or api.settings.get('project_id')
     if selected:
         return selected
-    query = urllib.parse.urlencode({'machine': api.machine, 'path': checkout_root('.')})
-    return api.call('GET', '/projects/resolve?' + query)['id']
+    return resolve_project(api, '.')['id']
 
 
 def ensure_revision(api, body, path):
@@ -281,16 +369,19 @@ def execute(args):
         return me
     if op == 'project list':
         return api.call('GET', '/projects')
+    if op == 'summary':
+        if args.project:
+            raise WorkError('invalid_request', 'summary covers every project. Use status --project ID for one project.')
+        return api.call('GET', '/summary')
     if op == 'project resolve':
-        query = urllib.parse.urlencode({'machine': api.machine, 'path': checkout_root(args.path)})
-        return api.call('GET', '/projects/resolve?' + query)
+        return resolve_project(api, args.path)
     if op == 'project create':
         path = '/projects'
     elif op in TASK_ACTIONS:
         base = '/tasks/' + quote(args.task_id)
         ensure_revision(api, body, base)
         path = base + '/' + op
-    elif op == 'status' and args.task_id:
+    elif op == 'task show' or (op == 'status' and args.task_id):
         result = api.call('GET', '/tasks/' + quote(args.task_id))
         if args.json:
             return result
@@ -329,16 +420,38 @@ def task_lines(task, sessions=None):
     if owner:
         identity += f" ({owner['provider']} / {owner['machine']} / chat={owner.get('native_chat_id') or '-'})"
     return [f"{task['id']} [{task['status']}] r{task['revision']} {task['title']}",
-            f"  owner: {identity}; last_seen={task.get('owner_last_seen_at') or '-'}; stale={task['stale']}",
+            f"  owner: {identity}; last_seen={task.get('owner_last_seen_at') or '-'}; stale={task['stale']}; stale_after_seconds={task.get('stale_after_seconds', 1800)}",
             f"  paths: {json.dumps(task['paths'], ensure_ascii=False)}; workspace: {task.get('workspace') or '-'}",
+            f"  resources: {json.dumps(task.get('resources', []), ensure_ascii=False)}",
             f"  description: {task.get('description', '')}",
             f"  progress: {task['summary'] or '-'}; blocker: {task.get('blocker') or '-'}"]
 
 
 def render(value):
+    if 'totals' in value and 'projects' in value and 'owners' in value:
+        def counts(row):
+            return ', '.join(f'{name}={row[name]}' for name in
+                             ('open', 'working', 'done', 'cancelled', 'blocked', 'stale') if name in row)
+
+        lines = [f"All projects ({len(value['projects'])}) as of {value['as_of']}", counts(value['totals'])]
+        project_names = {}
+        for entry in value['projects']:
+            project = entry['project']
+            project_names[project['id']] = project['name']
+            lines.append(f"Project {project['id']}: {project['name']}  {counts(entry['counts'])}")
+        for entry in value['owners']:
+            session = entry['session']
+            lines.append(f"Owner {session['id']} ({session['provider']} / {session['machine']} / chat={session.get('native_chat_id') or '-'})")
+            for task in entry['tasks']:
+                stale = ' [stale]' if task['stale'] else ''
+                lines.append(f"  {project_names[task['project_id']]} ({task['project_id']}): {task['id']} {task['title']}{stale}")
+        return '\n'.join(lines)
     if 'project' in value and 'tasks' in value:
         sessions = {item['id']: item for item in value['sessions']}
         lines = [f"Project {value['project']['id']}: {value['project']['name']}"]
+        stale_ids = [t['id'] for t in value['tasks'] if t['stale'] and t['owner_session_id'] == value['session']['id']]
+        if stale_ids:
+            lines.append('Your stale claims (checkpoint, release or finish): ' + ', '.join(stale_ids))
         for task in value['tasks']:
             lines.extend(task_lines(task, sessions))
         if not value['tasks']:

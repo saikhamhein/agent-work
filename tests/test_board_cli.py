@@ -119,18 +119,18 @@ class BoardCLI(unittest.TestCase):
                 self.fail('Server did not shut down on SIGTERM')
         self.assertEqual(process.returncode, 0, self.safe(self.log.read_text()))
 
-    def invoke(self, actor, *args, body=None, readable=False):
+    def invoke(self, actor, *args, body=None, readable=False, cwd=None, select_project=True):
         command = [sys.executable, str(CLI), '--config', str(self.clients[actor]), '--session-id', self.ids[actor]]
         if not readable:
             command += ['--json']
-        if self.project:
+        if self.project and select_project:
             command += ['--project', self.project['id']]
         command += list(args)
         if body is not None:
             command += ['--file', '-']
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
         env.pop('AGENT_WORK_SESSION_ID', None)
-        result = subprocess.run(command, cwd=self.root, env=env, input=None if body is None else json.dumps(body),
+        result = subprocess.run(command, cwd=cwd or self.root, env=env, input=None if body is None else json.dumps(body),
                                 capture_output=True, text=True, timeout=10)
         self.assertFalse(any(token in result.stdout + result.stderr for token in self.tokens.values()),
                          'Secret leaked; output suppressed')
@@ -151,6 +151,98 @@ class BoardCLI(unittest.TestCase):
 
     def task(self, title, paths):
         return self.call('a', 'task', 'create', body={'title': title, 'paths': paths})
+
+    def test_correct_claim_and_handoff_only_the_board(self):
+        holder = self.call('a', 'task', 'create', '--title', 'License',
+                           '--paths', '["src/license","docs"]', '--resources', 'board:lab')['id']
+        self.call('a', 'claim', holder)
+        waiting = self.task('Battery firmware', ['src'])['id']
+        self.call('b', 'claim', waiting, error='path_conflict')
+        owned = self.call('b', 'claim', waiting, '--paths', 'src/battery')
+        self.assertEqual(owned['paths'], ['src/battery'])
+        self.call('b', 'checkpoint', holder, '--summary', 'Foreign edit',
+                  '--resources', '[]', error='forbidden')
+        self.call('a', 'checkpoint', holder, '--summary', 'Release board and expand files',
+                  '--paths', 'src', '--resources', '[]', error='path_conflict')
+        self.call('b', 'checkpoint', waiting, '--summary', 'Request board',
+                  '--resources', 'board:lab', error='resource_conflict')
+        held = self.call('a', 'task', 'show', holder)
+        self.assertEqual((held['revision'], held['summary'], held['resources']), (2, '', ['board:lab']))
+        released = self.call('a', 'checkpoint', holder, '--progress', 'Board available',
+                             '--resources', '[]')
+        self.assertEqual((released['paths'], released['resources']), (['docs', 'src/license'], []))
+        self.assertEqual(released['owner_session_id'], self.ids['a'])
+        self.call('b', 'checkpoint', waiting, '--summary', 'Testing', '--resources', 'board:lab')
+        conflict = self.call('b', 'checkpoint', waiting, '--summary', 'Request files',
+                             '--paths', 'docs/readme', error='path_conflict')
+        self.assertEqual(conflict['error']['details']['task_id'], holder)
+
+    def test_cancel_open_ticket_keeps_history_and_summary_counts(self):
+        ticket = self.task('Superseded', ['src'])['id']
+        request = ('cancel', ticket, '--reason', 'Duplicate', '--expected-revision', '1',
+                   '--idempotency-key', 'cancel-once')
+        cancelled = self.call('b', *request)
+        self.assertEqual(cancelled, self.call('b', *request))
+        self.assertEqual((cancelled['status'], cancelled['revision'], cancelled['owner_session_id'],
+                          cancelled['summary']), ('cancelled', 2, None, 'Duplicate'))
+        self.call('a', 'claim', ticket, error='invalid_state')
+        self.call('a', 'cancel', ticket, '--reason', 'Again', error='invalid_state')
+        events = self.call('a', 'events', '--task', ticket)['items']
+        self.assertEqual([e['kind'] for e in events], ['task.created', 'task.cancelled'])
+        self.assertEqual((events[-1]['actor_session_id'], events[-1]['data']['reason']),
+                         (self.ids['b'], 'Duplicate'))
+        self.assertEqual(self.call('a', 'status', '--status', 'cancelled')['items'], [cancelled])
+        active = self.task('Active', ['src'])['id']
+        self.call('a', 'claim', active)
+        self.call('b', 'cancel', active, '--reason', 'Race', '--expected-revision', '1',
+                  error='revision_conflict')
+        self.call('a', 'cancel', active, '--reason', 'Working', error='invalid_state')
+        summary = self.invoke('b', 'summary', readable=True, select_project=False)
+        self.assertEqual(summary.returncode, 0, self.safe(summary.stderr))
+        for item in ('All projects (1)', self.project['name'], self.project['id'], 'done=0',
+                     'cancelled=1', 'working=1', self.ids['a'], active):
+            self.assertIn(item, summary.stdout)
+
+    def test_worktree_resolution_named_resources_and_quiet_watchers(self):
+        repo = self.root / 'repo'
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        subprocess.run(['git', '-C', str(repo), '-c', 'user.name=QA',
+                        '-c', 'user.email=qa@example.invalid', 'commit', '-q',
+                        '--allow-empty', '-m', 'init'], check=True)
+        worktree = repo / '.claude' / 'worktrees' / 'watching'
+        worktree.parent.mkdir(parents=True)
+        subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '-q',
+                        '-b', 'watching', str(worktree)], check=True)
+        self.call('a', 'project', 'map', '--path', str(repo))
+        nested = worktree / 'nested'
+        nested.mkdir()
+        context = self.invoke('b', 'context', cwd=nested, select_project=False)
+        self.assertEqual(context.returncode, 0, self.safe(context.stdout + context.stderr))
+        self.assertEqual(json.loads(context.stdout)['project']['id'], self.project['id'])
+
+        ticket = self.call('a', 'task', 'create', '--title', 'IQ8 deployment',
+                           '--resources', 'board:imx95', '--stale-after-seconds', '7200')
+        owned = self.call('a', 'claim', ticket['id'])
+        self.assertEqual(owned['paths'], [])
+        waiting = self.call('b', 'task', 'create', '--title', 'Same board', '--resources', 'board:imx95')
+        conflict = self.call('b', 'claim', waiting['id'], error='resource_conflict')
+        self.assertEqual(conflict['error']['details']['task_id'], ticket['id'])
+        self.stop()
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE tasks SET body=json_set(body,'$.owner_last_seen_at',?) WHERE id=?",
+                       (time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 3600)), ticket['id']))
+        self.start()
+        status = self.call('b', 'status', '--task', ticket['id'])
+        self.assertFalse(status['stale'])
+        self.assertEqual(status['stale_after_seconds'], 7200)
+        self.assertEqual(status['resources'], ['board:imx95'])
+        self.call('b', 'takeover', ticket['id'], '--reason', 'Continue', error='not_stale')
+        text = self.invoke('b', 'status', readable=True)
+        self.assertIn('board:imx95', text.stdout)
+        self.assertIn('stale_after_seconds=7200', text.stdout)
+        self.call('a', 'checkpoint', ticket['id'], '--summary', 'Still watching', '--stale-after-seconds', '10800')
+        self.call('a', 'complete', ticket['id'], '--summary', 'Deploy complete')
+        self.assertEqual(self.call('b', 'claim', waiting['id'])['status'], 'working')
 
     def test_new_chats_register_with_one_machine_config_without_server_or_credential_changes(self):
         original_config = self.clients['a'].read_bytes()

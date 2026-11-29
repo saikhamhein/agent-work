@@ -1,6 +1,6 @@
 # Ownership board acceptance tests
 
-These tests follow `docs/api-contract.md` at contract commit `3e782a4`.
+These tests follow the current `docs/api-contract.md`, including additive named resources and per-ticket stale windows.
 
 ```sh
 cargo test --test ownership_board
@@ -8,7 +8,7 @@ PYTHONWARNINGS=error::ResourceWarning python3 -m unittest discover -s tests -p '
 ```
 
 Rust tests use public Config/Token/Store/router entrypoints and temporary SQLite
-databases. They check identities/mappings, free creation, three statuses, atomic
+databases. They check identities/mappings, free creation, ticket states, atomic
 claims/path conflicts, owner actions, advisory freshness, explicit takeover and
 checkpoint/takeover races, retries/revisions/events/restarts, safe old-schema
 refusal, and removal of obsolete routes/config/input fields.
@@ -16,6 +16,7 @@ refusal, and removal of obsolete routes/config/input fields.
 The Python fixture builds and runs the real local server and CLI. It uses a fresh
 loopback port, temporary credentials/config/database, and multiple simulated chat identities sharing one machine credential. It checks shared visibility, overlap rejection, progress, release,
 completion, restart, takeover fencing, explicit outage failure/no local queue,
+worktree context without --project, resource conflicts, and quiet watcher windows,
 and removed CLI commands. A separate check registers new chats against an unchanged machine config and running server. It does not launch agents or prove a deployed pilot.
 Optional AGENT_WORK_SERVER/AGENT_WORK_CLI select explicit executable paths.
 

@@ -113,13 +113,25 @@ pub(crate) fn mutate(
             Ok((200, p))
         }
         ["v1", "projects", project, "tasks"] => {
-            fields(b, &["title", "description", "paths", "workspace"])?;
+            fields(
+                b,
+                &[
+                    "title",
+                    "description",
+                    "paths",
+                    "resources",
+                    "stale_after_seconds",
+                    "workspace",
+                ],
+            )?;
             let title = string(b, "title")?;
             let description = optional_text(b, "description", false)?.unwrap_or(json!(""));
             let paths = paths(b)?;
+            let resources = resources(b)?;
+            let stale_after_seconds = stale_after_seconds(b)?;
             let workspace = optional_text(b, "workspace", false)?.unwrap_or(Value::Null);
             load(db, "projects", project)?;
-            let task = json!({"id":id(),"project_id":project,"title":title,"description":description,"paths":paths,"status":"open","owner_session_id":null,"owner_last_seen_at":null,"stale":false,"workspace":workspace,"summary":"","blocker":null,"revision":1,"created_at":stamp(at),"updated_at":stamp(at)});
+            let task = json!({"id":id(),"project_id":project,"title":title,"description":description,"paths":paths,"resources":resources,"stale_after_seconds":stale_after_seconds,"status":"open","owner_session_id":null,"owner_last_seen_at":null,"stale":false,"workspace":workspace,"summary":"","blocker":null,"revision":1,"created_at":stamp(at),"updated_at":stamp(at)});
             save(db, "tasks", &task)?;
             action_event(db, actor, &task, "task.created", b, at)?;
             Ok((201, task))
@@ -137,9 +149,23 @@ fn task_action(
     at: i64,
 ) -> Result<(u16, Value)> {
     let allowed: &[&str] = match action {
-        "claim" => &["expected_revision", "workspace"],
-        "checkpoint" => &["expected_revision", "summary", "blocker", "workspace"],
-        "release" => &["expected_revision", "reason"],
+        "claim" => &[
+            "expected_revision",
+            "workspace",
+            "stale_after_seconds",
+            "paths",
+            "resources",
+        ],
+        "checkpoint" => &[
+            "expected_revision",
+            "summary",
+            "blocker",
+            "workspace",
+            "stale_after_seconds",
+            "paths",
+            "resources",
+        ],
+        "release" | "cancel" => &["expected_revision", "reason"],
         "complete" => &["expected_revision", "summary"],
         "takeover" => &["expected_revision", "reason", "workspace"],
         _ => return Err(Error::not_found()),
@@ -150,22 +176,26 @@ fn task_action(
     } else {
         None
     };
-    let reason = if matches!(action, "release" | "takeover") {
+    let reason = if matches!(action, "release" | "takeover" | "cancel") {
         Some(string(b, "reason")?)
     } else {
         None
     };
     let workspace = optional_text(b, "workspace", false)?;
     let blocker = optional_text(b, "blocker", true)?;
+    let window = b
+        .get("stale_after_seconds")
+        .map(|_| stale_after_seconds(b))
+        .transpose()?;
     let mut task = load(db, "tasks", id)?;
     revision(&task, b)?;
     freshness(&mut task, at)?;
     let working = task["status"] == "working";
-    if action == "claim" {
+    if matches!(action, "claim" | "cancel") {
         if task["status"] != "open" || !task["owner_session_id"].is_null() {
             return Err(Error::conflict(
                 "invalid_state",
-                "Only open unowned tasks can be claimed",
+                "This action requires an open unowned task",
             ));
         }
     } else if !working {
@@ -180,9 +210,19 @@ fn task_action(
         return Err(Error::forbidden());
     }
     let mut event_input = b.clone();
+    if b.get("paths").is_some() {
+        task["paths"] = paths(b)?;
+        event_input["paths"] = task["paths"].clone();
+    }
+    if b.get("resources").is_some() {
+        task["resources"] = resources(b)?;
+        event_input["resources"] = task["resources"].clone();
+    }
+    if action == "claim" || b.get("paths").is_some() || b.get("resources").is_some() {
+        check_paths(db, &task)?;
+    }
     match action {
         "claim" => {
-            check_paths(db, &task)?;
             task["status"] = json!("working");
             task["owner_session_id"] = json!(actor.session_id);
             task["owner_last_seen_at"] = json!(stamp(at));
@@ -212,6 +252,10 @@ fn task_action(
                 task[key] = Value::Null;
             }
         }
+        "cancel" => {
+            task["status"] = json!("cancelled");
+            task["summary"] = json!(reason.unwrap());
+        }
         "complete" => {
             task["status"] = json!("done");
             task["summary"] = json!(summary.unwrap());
@@ -240,6 +284,9 @@ fn task_action(
         }
         _ => return Err(Error::not_found()),
     }
+    if let Some(window) = window {
+        task["stale_after_seconds"] = json!(window);
+    }
     task["updated_at"] = json!(stamp(at));
     bump(&mut task);
     freshness(&mut task, at)?;
@@ -248,6 +295,7 @@ fn task_action(
         "claim" => "task.claimed",
         "checkpoint" => "task.checkpointed",
         "release" => "task.released",
+        "cancel" => "task.cancelled",
         "complete" => "task.completed",
         "takeover" => "task.taken_over",
         _ => return Err(Error::not_found()),

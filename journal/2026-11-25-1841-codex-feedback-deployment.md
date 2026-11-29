@@ -1,0 +1,13 @@
+# Feedback update deployed to ROG and office
+
+User authorization: “Ok deploy in both Rog and office laptop” (2026-11-25). This supersedes the undeployed status in [the implementation journal](2026-11-25-1807-codex-board-feedback.md).
+
+Committed the verified source as 79cd456ab0138c160fb19173233e93a649c88ff1 and built the release server. Exact binary SHA256: 5da0ee25b48305a23d663c8b61d9772b72aad93a94a16db77db91e4c40676f37. The targeted real-server worktree/resource/watcher check passed using that binary. ROG preflight and tracked --update installer passed, installing server/CLI/skill and checking authenticated HTTPS, missing-token 401, restarts and unchanged existing Tailscale mappings. User service is active/enabled; agent-memory remains active.
+
+Before update, made a checked private SQLite backup and saved old installed artifacts/configs under .deployment/feedback-backup-20261125T102355Z. Current ROG server/client configs match byte-for-byte. Existing database rows remain present; an existing task advanced through another session's legitimate checkpoint during deployment, so exact whole-table equality would have been the wrong preservation check. No live task state was rewritten for testing.
+
+Office installation used the tracked client updater from a temporary hash-checked bundle over SSH, leaving /home/sai/probe/agent-work and its pre-existing edits intact. Office config bytes and mode 0600 were preserved. Previous CLI/skill retained at ~/.local/share/agent-work/backups/before-79cd456. Both hosts' CLI hash is 06a110b583a13124f5dae27177581cafc23d86724499130fc4745f5b4ba2e61c; shared skill hash is 65e0a2401b75447f35ebc8487834ef83ce3ff18ec4f493a6090f1a865f305738.
+
+Each installed CLI resolved project/context from an actual temporary linked worktree subdirectory without --project, and verified the actionable unmapped message. ROG claimed a harmless deployment-check:79cd456:rog-office resource with a two-hour window, then checkpointed to three hours. Office saw its owner and configured window; a competing office claim returned the correct holding task/owner/resource. ROG completion freed the hold; office then claimed/checkpointed/completed its ticket, which ROG observed at revision 4. Verification tickets 1f9ee777-cbd8-497c-846d-8a411d69748f and 628739ca-a7ee-4747-af56-73978d41bcd7 are done. Temporary worktrees and transfer files were removed; private rollback backups are retained. No board hardware was used.
+
+[Current status and exact artifacts](../docs/status.md). Deployment ticket bb0816a3-d42e-4fb8-bd17-6f55b311bd63. Source changes are committed locally; publication to the remote repository was not part of this deployment.

@@ -43,7 +43,7 @@ The foreground server stops on Ctrl-C. In another terminal, use the same tempora
 
 ## Use the board
 
-Register each chat with the matching provider and optional actual chat ID; create a project or use an existing project ID. Every separate checkout/worktree root maps explicitly to that stable ID.
+Register each chat with the matching provider and optional actual chat ID; create a project or use an existing project ID. Map each clone to that stable ID once; linked Git worktrees automatically share the main checkout mapping.
 
 ```sh
 python3 client/agent_work.py --config CLIENT.json session register --provider codex --native-chat-id CHAT_ID
@@ -58,11 +58,11 @@ Use the selected project for task commands. Long input accepts `--file PATH` or 
 
 | Action | Command | Effect |
 | --- | --- | --- |
-| Record work | `task create --file task.json` | Open ticket; title required, description/paths/workspace optional |
-| Own it | `claim TASK_ID` | Atomic claim; overlapping working paths fail |
+| Record work | `task create --file task.json` | Open ticket; title required, description/paths/resources/stale window/workspace optional |
+| Own it | `claim TASK_ID` | Atomic claim; overlapping working paths or equal resources fail |
 | Update progress | `checkpoint TASK_ID --summary 'Progress'` | Owner-only; refresh last-seen, optional blocker text |
-| Hand it back | `release TASK_ID --reason 'Handing off'` | Owner-only; open/unowned, paths released |
-| Finish | `complete TASK_ID --summary 'Finished'` | Owner-only; done, paths released |
+| Hand it back | `release TASK_ID --reason 'Handing off'` | Owner-only; open/unowned, paths/resources released |
+| Finish | `complete TASK_ID --summary 'Finished'` | Owner-only; done, paths/resources released |
 | Inspect | `status`, `status --task TASK_ID`, `events --after CURSOR` | Ownership, progress/blockers, history |
 | Continue stale work | `takeover TASK_ID --expected-revision REV --reason 'Inspected prior work; continuing'` | Another session only; explicit revision and stale-state checks |
 
@@ -72,7 +72,7 @@ Use the selected project for task commands. Long input accepts `--file PATH` or 
 {"title":"Parser work","description":"Handle empty input","paths":["src/parser.rs"],"workspace":"/tmp/parser-work"}
 ```
 
-Ownership remains until release/completion/takeover. After 1800 seconds without owner activity, `stale` is advisory: holds remain, and the owner can still checkpoint. Takeover never happens automatically. Read current context before work; follow the [shared workflow](docs/agent-workflow.md).
+Ownership remains until release/completion/takeover. After the ticket's `stale_after_seconds` without owner activity (default 1800 seconds), `stale` is advisory: holds remain, and the owner can still checkpoint. For quiet watchers, use `--stale-after-seconds 7200` on task creation, claim, or owner checkpoint. Repeat `--resources board:imx95` on task creation to claim named resources alongside paths; resource names match exactly within the project. Takeover never happens automatically. Read current context before work; follow the [shared workflow](docs/agent-workflow.md).
 
 ## Operations and checks
 
