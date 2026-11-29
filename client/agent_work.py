@@ -173,11 +173,28 @@ def checkout_root(path, shared=True):
     return root
 
 
+def mapping_candidates(local, shared):
+    yield from dict.fromkeys((local, shared))
+    # A submodule's first worktree record can point at its separate Git
+    # directory. Before shared mapping keys, clients mapped its checkout.
+    metadata = Path(shared)
+    if (metadata / 'HEAD').is_file() and (metadata / 'config').is_file():
+        try:
+            setting = subprocess.run(['git', '--git-dir', shared, 'config', '--local',
+                                      '--path', '--get', 'core.worktree'],
+                                     capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return
+        if setting.returncode == 0 and setting.stdout.rstrip('\n'):
+            main = str((metadata / setting.stdout.rstrip('\n')).resolve())
+            if main not in (local, shared):
+                yield main
+
+
 def resolve_project(api, path):
     local = checkout_root(path, shared=False)
     shared = checkout_root(path)
-    # Honor existing explicit worktree mappings before the shared mapping.
-    for root in dict.fromkeys((local, shared)):
+    for root in mapping_candidates(local, shared):
         query = urllib.parse.urlencode({'machine': api.machine, 'path': root})
         try:
             return api.call('GET', '/projects/resolve?' + query)

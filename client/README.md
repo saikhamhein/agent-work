@@ -54,7 +54,11 @@ does not rewrite the shared machine config or create per-chat credentials.
 the current checkout through the server's explicit machine/path mapping.
 Git worktrees share their main checkout mapping, found through Git's common
 repository directory; map once from the main checkout or any worktree. Existing
-explicit worktree mappings take precedence. Clones remain separate, and nested
+explicit worktree mappings take precedence. For repositories with separate Git
+metadata, the common directory serves as the shared key. The CLI also checks an
+older main-checkout mapping when Git records its location in `core.worktree`.
+For a legacy `--separate-git-dir` checkout without that setting, run
+`project map --project ID` once to register the shared key. Clones remain separate, and nested
 directories resolve to their checkout. Non-Git directories also work. Unmapped
 checkouts explain how to map or pass --project; names/remotes never infer identity.
 

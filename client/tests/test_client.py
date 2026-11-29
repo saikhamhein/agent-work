@@ -437,6 +437,30 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(sum('/resolve?' in call[1] for call in self.calls), 1)
         self.assertEqual(client.checkout_root(self.tmp.name), self.tmp.name)
 
+    def test_linked_checkout_honors_separate_metadata_and_main_checkout_mappings(self):
+        base = Path(self.tmp.name)
+        main, metadata, linked = (base / name for name in ('child', 'metadata', 'linked'))
+        subprocess.run(['git', 'init', '-q', f'--separate-git-dir={metadata}', str(main)], check=True)
+        subprocess.run(['git', '-C', str(main), '-c', 'user.name=QA', '-c', 'user.email=qa@example.invalid',
+                        'commit', '-q', '--allow-empty', '-m', 'initial'], check=True)
+        subprocess.run(['git', '-C', str(main), 'worktree', 'add', '-q', '-b', 'linked', str(linked)], check=True)
+        # Without a back-reference a fresh map uses the metadata path from either checkout.
+        for checkout in (main, linked):
+            code, _, _ = self.invoke('project', 'map', '--project', 'project', '--path', str(checkout))
+            self.assertEqual(code, 0)
+            self.assertEqual(self.calls[-1][2]['checkout_path'], str(metadata))
+        # Git submodules store a relative core.worktree in their separate metadata.
+        subprocess.run(['git', '--git-dir', str(metadata), 'config', 'core.worktree', '../child'], check=True)
+        for mapped in (main, metadata):
+            def resolve(method, path, body):
+                if '/resolve?' in path:
+                    if client.urllib.parse.parse_qs(client.urllib.parse.urlsplit(path).query)['path'] == [str(mapped)]:
+                        return 200, PROJECT
+                    return 404, {'error': {'code': 'not_found', 'message': 'No mapping', 'details': {}}}
+            self.handler = resolve
+            code, result, _ = self.invoke('project', 'resolve', '--path', str(linked))
+            self.assertEqual((code, result), (0, PROJECT))
+
     def test_resource_and_stale_window_flags_and_json(self):
         code, _, _ = self.invoke('task', 'create', '--title', 'Watch', '--resources', 'board:imx95',
                                  '--resources', 'probe:one', '--stale-after-seconds', '7200')
