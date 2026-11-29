@@ -8,7 +8,7 @@ PYTHONWARNINGS=error::ResourceWarning python3 -m unittest discover -s tests -p '
 ```
 
 Rust tests use public Config/Token/Store/router entrypoints and temporary SQLite
-databases. They check identities/mappings, free creation, three statuses, atomic
+databases. They check identities/mappings, free creation, ticket states, atomic
 claims/path conflicts, owner actions, advisory freshness, explicit takeover and
 checkpoint/takeover races, retries/revisions/events/restarts, safe old-schema
 refusal, and removal of obsolete routes/config/input fields.

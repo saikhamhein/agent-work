@@ -881,7 +881,6 @@ async fn removed_routes_and_obsolete_input_fields_have_no_compatibility_surface(
         "submit",
         "integrate",
         "recover",
-        "cancel",
         "dependencies",
         "block",
         "handoff",

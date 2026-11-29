@@ -252,7 +252,7 @@ class ClientTests(unittest.TestCase):
 
     def test_removed_commands_and_flags_are_rejected(self):
         for command in ('plan', 'approve', 'ready', 'review', 'integrate', 'dependencies', 'renew',
-                        'block', 'unblock', 'handoff', 'comment', 'submit', 'recover', 'cancel', 'run'):
+                        'block', 'unblock', 'handoff', 'comment', 'submit', 'recover', 'run'):
             with self.subTest(command=command):
                 code, data, _ = self.invoke(command)
                 self.assertEqual((code, data['error']['code']), (1, 'invalid_request'))
@@ -305,6 +305,29 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual(headers['X-Agent-Session'], 'session')
                 self.assertNotIn('session_id', actual_body)
 
+    def test_done_sends_exactly_what_complete_sends(self):
+        def run(verb, *extra, json_mode=True, stdin=''):
+            start = len(self.calls)
+            code, output, err = self.invoke(verb, 'task', *extra, '--idempotency-key', 'fixed-key',
+                                            json_mode=json_mode, stdin=stdin)
+            calls = [(method, path, body, headers.get('Idempotency-Key'), headers['X-Agent-Session'])
+                     for method, path, body, headers in self.calls[start:]]
+            return code, output, err, calls
+
+        for extra, stdin in ((('--summary', 'Finished'), ''), (('--file', '-'), '{"summary": "Finished"}')):
+            for json_mode in (True, False):
+                with self.subTest(extra=extra, json_mode=json_mode):
+                    complete = run('complete', *extra, json_mode=json_mode, stdin=stdin)
+                    done = run('done', *extra, json_mode=json_mode, stdin=stdin)
+                    self.assertEqual(done, complete)
+                    self.assertEqual(complete[0], 0)
+                    self.assertEqual(complete[3][-1][:3], ('POST', '/v1/tasks/task/complete',
+                                                           {'summary': 'Finished', 'expected_revision': 7}))
+        start = len(self.calls)
+        self.assertEqual(self.invoke('done', 'task'), self.invoke('complete', 'task'))
+        self.assertEqual(self.invoke('done', 'task')[1]['error']['code'], 'invalid_request')
+        self.assertEqual(self.calls[start:], [])
+
     def test_task_create_requires_only_title_and_paths_flags_are_arrays(self):
         code, _, _ = self.invoke('task', 'create', '--project', 'project', '--title', 'Work')
         self.assertEqual(code, 0)
@@ -313,6 +336,20 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.calls[-1][2]['paths'], ['src', 'docs'])
         self.assertEqual(self.calls[-1][2]['workspace'], 'plain text')
+
+    def test_scope_flags_accept_arrays_and_literal_names(self):
+        code, _, _ = self.invoke('task', 'create', '--title', 'Mixed paths',
+                                 '--paths', '["src/a","src/b"]', '--paths', '[tag]/read me',
+                                 '--resources', '["board:a","board:b"]')
+        self.assertEqual(code, 0)
+        body = self.calls[-1][2]
+        self.assertEqual(body['paths'], ['src/a', 'src/b', '[tag]/read me'])
+        self.assertEqual(body['resources'], ['board:a', 'board:b'])
+        self.calls.clear()
+        for bad in ('["unfinished"', '[["nested"]]', '[123]'):
+            code, data, _ = self.invoke('claim', 'task', '--paths', bad)
+            self.assertEqual((code, data['error']['code']), (1, 'invalid_request'))
+        self.assertEqual(self.calls, [])
 
     def test_file_stdin_overrides_null_blocker_and_pinned_revision(self):
         path = Path(self.tmp.name) / 'checkpoint.json'
@@ -460,10 +497,15 @@ class ClientTests(unittest.TestCase):
                      ['status', '--project', 'project', '--status', 'working']):
             code, text, err = self.invoke(*args, json_mode=False)
             self.assertEqual((code, err), (0, ''))
+            self.assertNotIn('Your stale claims', text)
             for needed in ('Parser work', 'other-owner', 'claude', 'other-machine', 'other-chat', 'src/parser', 'scratch clone',
                            'board:imx95', 'stale_after_seconds=7200', 'Investigating', 'Need board',
                            '2026-11-25T03:00:00Z', 'stale=True', 'latest_event_id: 42'):
                 self.assertIn(needed, text)
+        context['tasks'].append(dict(TASK, id='mine'))
+        code, text, _ = self.invoke('context', '--project', 'project', json_mode=False)
+        self.assertEqual(code, 0)
+        self.assertEqual(text.splitlines()[1], 'Your stale claims (checkpoint, release or finish): mine')
         self.assertFalse(any(c[0] == 'POST' for c in self.calls))
 
     def test_outage_config_and_usage_errors_are_json_secret_free(self):

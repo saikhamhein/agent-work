@@ -1,6 +1,18 @@
-# Current handoff — 2026-11-25
+# Current handoff — 2026-11-30
 
 Agent Work is running on **sai-rog as a systemd user service**, with the **sai-Latitude-5550 office client updated**. Both machines now use the worktree, stale-window and named-resource fixes. Authentication remains once per machine, with separate chat ownership IDs. Use the [deployment runbook](deployment.md) and [shared agent instructions](agent-workflow.md).
+
+## Claude beta feedback
+
+The local checkout based on `7cf2de6` supports correcting scope on claim, handing back selected holds by owner checkpoint, cancelling an abandoned open ticket with a reason, and reading all projects with `agent-work summary`. The CLI accepts quoted JSON arrays of paths and resources. This update also includes the summary API and the `done` alias. These new feedback changes have been tested locally and await deployment.
+
+Verification used temporary databases and configs. All 95 tests passed: 34 Rust, 31 CLI, 7 CLI-to-server, and 23 installer tests. Rust formatting, Clippy, documentation links and whitespace checks passed. The two-session tests cover preserving file holds during a board handoff, rolling back conflicting updates, retrying cancellation, and finding the result in history and summary counts. See the [session findings and scope decisions](../journal/2026-11-30-claude-feedback.md).
+
+## Summary API
+
+The development checkout based on `7cf2de6` adds [`GET /v1/summary`](api-contract.md#server-wide-summary). It returns server-wide and per-project task counts and groups current claims by session. Deployment to sai-rog is pending.
+
+Local verification passed all 34 Rust tests, formatting, Clippy, and an authenticated HTTP smoke test using a temporary server and database.
 
 ## Current deployment
 

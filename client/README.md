@@ -67,8 +67,9 @@ work. Poll `events` during active turns to see other agents' changes.
 agent-work task create --title 'Parser work' --description 'Handle empty input' --paths src/parser --workspace 'local scratch folder'
 agent-work claim '<task-id>'
 agent-work checkpoint '<task-id>' --summary 'Investigating empty input' --blocker 'Need board'
+agent-work summary
 agent-work status
-agent-work status --task '<task-id>'
+agent-work task show '<task-id>'
 agent-work status --status working
 agent-work events --after 42 --limit 100 --task '<task-id>'
 agent-work release '<task-id>' --reason 'Handing off; progress is recorded'
@@ -78,10 +79,17 @@ agent-work takeover '<stale-task-id>' --reason 'Inspected old workspace; continu
 
 Only title is required to create a ticket. Repeat `--paths` for repository-relative
 paths, and `--resources board:imx95` for exact named resources, or supply JSON
-arrays through `--file`. Resource names are case-sensitive and project-scoped;
+arrays through `--file` or a single flag such as `--paths '["docs","src/parser"]'`. Use `--file` for literal names that look like JSON arrays. Resource names are case-sensitive and project-scoped;
 filesystem paths and resource names are separate. Workspace is optional plain text.
-Tickets are open, working, or done. Claiming reserves all declared paths and
+Use `summary` for counts and owners across every project, even from an unmapped directory. Use `status` for the selected project.
+
+Tickets are open, working, done, or cancelled. Any registered session may run `cancel TASK_ID --reason TEXT` on an abandoned open ticket. The reason and event remain available through `task show` and `events`. Claiming reserves all declared paths and
 resources atomically; conflicts identify the other task, owner, and path/resource.
+Correct the scope of an open ticket with `claim TASK_ID --paths src/parser`.
+While working, `checkpoint TASK_ID --summary 'Finished board testing' --resources '[]'`
+releases the board and keeps every declared path. Each supplied list replaces
+the full list of its kind. A conflict leaves the ticket and all its holds intact.
+
 Only the owner can checkpoint, release, or complete. Checkpoint records summary,
 optional blocker/workspace, and refreshes last-seen. Reading never refreshes it.
 Use `--stale-after-seconds 7200` on task create, claim, or owner checkpoint for
@@ -91,8 +99,8 @@ explicitly take over with a reason. The stale owner can checkpoint until a
 takeover succeeds. Direct filesystem operations remain cooperative.
 
 Commands: `project create/list/show/map/resolve`, `session register/show`,
-`task create`, `context`, `status`, `events`, `claim`, `checkpoint`, `release`,
-`complete`, `takeover`. Use command `--help` for flags. Global `--config`,
+`task create/show`, `context`, `summary`, `status`, `events`, `cancel`, `claim`, `checkpoint`, `release`,
+`done` (alias of `complete`), `takeover`. `checkpoint --progress` is an alias for `--summary`. `release --summary` is an alias for `--reason`. Use command `--help` for flags. Global `--config`,
 `--project`, `--session-id`, and `--json` work before or after command names. Text context/status
 shows owner provider/machine/chat, paths, resources, workspace, progress, blocker, last-seen,
 stale state, and event cursor. JSON mode returns API objects; filtered status

@@ -1,8 +1,9 @@
 use crate::{Error, Result, auth::Actor, model::*};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     os::unix::fs::OpenOptionsExt,
     path::Path,
     sync::{Arc, Mutex},
@@ -234,7 +235,7 @@ fn project_tasks(
     at: i64,
 ) -> Result<Vec<Value>> {
     load(db, "projects", project)?;
-    if status.is_some_and(|s| !matches!(s, "open" | "working" | "done")) {
+    if status.is_some_and(|s| !matches!(s, "open" | "working" | "done" | "cancelled")) {
         return Err(Error::invalid("Invalid status filter"));
     }
     all(db, "tasks")?
@@ -246,6 +247,94 @@ fn project_tasks(
         })
         .collect()
 }
+
+#[derive(Default, Serialize)]
+struct SummaryCounts {
+    open: i64,
+    working: i64,
+    done: i64,
+    cancelled: i64,
+    blocked: i64,
+    stale: i64,
+}
+
+fn server_summary(db: &Connection, at: i64) -> Result<Value> {
+    let mut totals = SummaryCounts::default();
+    let mut by_project = BTreeMap::<String, SummaryCounts>::new();
+    let mut counts = db.prepare(
+        "SELECT project_id, json_extract(body, '$.status') AS status, COUNT(*)
+         FROM tasks GROUP BY project_id, status",
+    )?;
+    let rows = counts.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (project, status, count) = row?;
+        for counts in [&mut totals, by_project.entry(project).or_default()] {
+            let field = match status.as_str() {
+                "open" => &mut counts.open,
+                "working" => &mut counts.working,
+                "done" => &mut counts.done,
+                "cancelled" => &mut counts.cancelled,
+                _ => return Err(Error::internal()),
+            };
+            *field += count;
+        }
+    }
+
+    let mut claims = BTreeMap::<String, Vec<Value>>::new();
+    let mut working = db.prepare(
+        "SELECT id FROM tasks WHERE json_extract(body, '$.status') = 'working'
+         ORDER BY json_extract(body, '$.created_at'), id",
+    )?;
+    for id in working.query_map([], |row| row.get::<_, String>(0))? {
+        let mut task = load(db, "tasks", &id?)?;
+        freshness(&mut task, at)?;
+        let project = task["project_id"].as_str().ok_or_else(Error::internal)?;
+        let project_counts = by_project.get_mut(project).ok_or_else(Error::internal)?;
+        let blocked = i64::from(!task["blocker"].is_null());
+        let stale = i64::from(task["stale"] == true);
+        for counts in [&mut totals, project_counts] {
+            counts.blocked += blocked;
+            counts.stale += stale;
+        }
+        let owner = task["owner_session_id"]
+            .as_str()
+            .ok_or_else(Error::internal)?;
+        claims.entry(owner.to_owned()).or_default().push(task);
+    }
+
+    let projects: Vec<_> = all(db, "projects")?
+        .into_iter()
+        .map(|project| {
+            let counts = project["id"].as_str().and_then(|id| by_project.remove(id));
+            json!({"project": project, "counts": counts.unwrap_or_default()})
+        })
+        .collect();
+    let owners = claims
+        .into_iter()
+        .map(|(id, tasks)| {
+            let session = load(db, "sessions", &id)?;
+            Ok(json!({"session": session, "tasks": tasks}))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({"as_of": stamp(at), "totals": totals, "projects": projects, "owners": owners}))
+}
+
+fn registered_session(db: &Connection, actor: &Actor) -> Result<Value> {
+    load(db, "sessions", &actor.session_id).map_err(|e| {
+        if e.status == 404 {
+            Error::forbidden()
+        } else {
+            e
+        }
+    })
+}
+
 fn read(
     db: &Connection,
     actor: &Actor,
@@ -259,6 +348,10 @@ fn read(
         ["v1", "health"] => {
             db.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get::<_, i64>(0))?;
             Ok(json!({"status":"ok","api_version":1}))
+        }
+        ["v1", "summary"] => {
+            registered_session(db, actor)?;
+            server_summary(db, at)
         }
         ["v1", "sessions", "me"] => load(db, "sessions", &actor.session_id),
         ["v1", "projects"] => Ok(list(all(db, "projects")?)),
@@ -295,13 +388,7 @@ fn read(
         }
         ["v1", "projects", p, "tasks"] => Ok(list(project_tasks(db, p, query("status"), at)?)),
         ["v1", "projects", p, "context" | "status"] => {
-            let session = load(db, "sessions", &actor.session_id).map_err(|e| {
-                if e.status == 404 {
-                    Error::forbidden()
-                } else {
-                    e
-                }
-            })?;
+            let session = registered_session(db, actor)?;
             let tasks = project_tasks(db, p, None, at)?;
             let mut ids = BTreeSet::from([actor.session_id.clone()]);
             ids.extend(

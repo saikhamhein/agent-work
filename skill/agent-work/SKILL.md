@@ -17,13 +17,18 @@ Register this chat with `session register --provider PROVIDER`, using `codex`, `
 
 `AGENT_WORK_SESSION_ID` is an optional selection for this chat's process. Do not put one chat's selection in a shared shell startup file. After context replacement, use the retained ID or register again with the same provider/native ID; a chat without a native ID must retain its generated ID.
 
+When delegating, give each subagent the project and ticket ID. It registers its own session, claims its ticket, and closes it before returning. If the shell inherited the parent’s selection, register with `env -u AGENT_WORK_SESSION_ID agent-work --json session register --provider PROVIDER` and retain the returned ID.
+
 ## Check, claim, and update
+
+Use `summary` when asked who is working across the board. It lists every project, including empty ones, and groups active claims by owner. Use `context` for work in a specific project.
 
 1. Run `context` at task start, after context replacement, and before resuming edits. Use the checkout's registered project mapping or the assigned `--project PROJECT_ID`. Linked Git worktrees automatically use the main checkout mapping; separate clones need mapping. If unmapped, get the correct project ID and explicitly `project map --project PROJECT_ID --path CHECKOUT_ROOT`.
 2. Inspect owners, paths, resources, progress, blockers, and freshness. Reuse this chat's existing ticket when resuming. Otherwise `task create --title TITLE --paths PATH` creates an open ticket; repeat `--paths` for repository-relative paths. Repeat `--resources NAME` for named resources such as `board:imx95`. Empty paths/resources provide visibility without conflict protection. For quiet watchers, set `--stale-after-seconds 7200` (or an appropriate positive number of seconds) on task creation or claim; an owner checkpoint can also change it.
-3. `claim TASK_ID` must succeed before editing declared paths or using declared resources. On conflict, read the holding ticket and report or choose separate authorized work. Ticket fields do not authorize changes outside the user's request.
-4. Record progress with `checkpoint TASK_ID --summary TEXT`, optionally `--blocker TEXT`. Checkpoints refresh owner last-seen; reads do not. Read `events --after CURSOR` to see others' updates.
-5. Finish with `complete TASK_ID --summary TEXT`, or `release TASK_ID --reason TEXT` when handing work back. This releases path/resource holds; completion requires no Git/review/approval pipeline.
+3. `claim TASK_ID` must succeed before editing declared paths or using declared resources. On conflict, read the holding ticket and report or choose separate authorized work. If the open ticket was too broad, claim the same ID with the correct `--paths` or `--resources`. For an abandoned open ticket, use `cancel TASK_ID --reason TEXT`. The ticket and its history remain visible.
+4. Record progress with `checkpoint TASK_ID --summary TEXT`, optionally `--blocker TEXT`. To hand back a board while keeping files, add `--resources '[]'`. On claim and checkpoint, repeat a flag or pass a JSON string array such as `--paths '["src/parser","tests/parser"]'`. Each supplied list replaces that whole list. Omitting a list keeps it. On conflict, the previous holds and progress remain intact. Checkpoints refresh owner last-seen; reads do not. Read `events --after CURSOR` to see others' updates.
+5. Finish with `done TASK_ID --summary TEXT`, or `release TASK_ID --reason TEXT` when handing work back. This releases path/resource holds; completion requires no Git/review/approval pipeline. `complete` is the same verb, kept for old scripts.
+6. The agent that claims a ticket closes it with `done` or `release` before it ends its task.
 
 Use `--json` for machine-readable responses and `--file PATH` or `--file -` for longer JSON inputs. Use `agent-work ACTION --help` for exact flags. Example, with this chat's config:
 
@@ -34,11 +39,11 @@ agent-work --session-id CHAT_SESSION_ID context
 agent-work --session-id CHAT_SESSION_ID task create --title 'Fix reconnect handling' --paths src/reconnect
 agent-work --session-id CHAT_SESSION_ID claim TASK_ID
 agent-work --session-id CHAT_SESSION_ID checkpoint TASK_ID --summary 'Reconnect fix implemented; checking outage recovery'
-agent-work --session-id CHAT_SESSION_ID complete TASK_ID --summary 'Reconnect fix and outage checks complete'
+agent-work --session-id CHAT_SESSION_ID done TASK_ID --summary 'Reconnect fix and outage checks complete'
 ```
 
 ## Stale work and failures
 
-After the ticket's stale_after_seconds without owner activity (default 1800 seconds / 30 minutes), a working ticket is marked stale but stays owned and continues holding its paths and resources. Staleness is not permission to edit. The returning owner can checkpoint if still owner. A different session continuing stale work must inspect the existing workspace/progress and explicitly `takeover TASK_ID --expected-revision REV --reason TEXT`. Never take over automatically. After a conflict, reread state rather than overriding it.
+After the ticket's stale_after_seconds without owner activity (default 1800 seconds / 30 minutes), a working ticket is marked stale but stays owned and continues holding its paths and resources. Staleness is not permission to edit. The returning owner can checkpoint if still owner. Text context and status highlight this session’s stale claims when you read them. A different session continuing stale work must inspect the existing workspace/progress and explicitly `takeover TASK_ID --expected-revision REV --reason TEXT`. Never take over automatically. After a conflict, reread state rather than overriding it.
 
 If a request loses its response, inspect current context, then retry only the original session ID/action/body/revision/idempotency key reported in the error. An old replayed response is not current ownership. On service failure, report the inability to verify ownership and stop board-dependent edits; never create a competing local queue.

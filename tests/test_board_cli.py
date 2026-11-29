@@ -152,6 +152,57 @@ class BoardCLI(unittest.TestCase):
     def task(self, title, paths):
         return self.call('a', 'task', 'create', body={'title': title, 'paths': paths})
 
+    def test_correct_claim_and_handoff_only_the_board(self):
+        holder = self.call('a', 'task', 'create', '--title', 'License',
+                           '--paths', '["src/license","docs"]', '--resources', 'board:lab')['id']
+        self.call('a', 'claim', holder)
+        waiting = self.task('Battery firmware', ['src'])['id']
+        self.call('b', 'claim', waiting, error='path_conflict')
+        owned = self.call('b', 'claim', waiting, '--paths', 'src/battery')
+        self.assertEqual(owned['paths'], ['src/battery'])
+        self.call('b', 'checkpoint', holder, '--summary', 'Foreign edit',
+                  '--resources', '[]', error='forbidden')
+        self.call('a', 'checkpoint', holder, '--summary', 'Release board and expand files',
+                  '--paths', 'src', '--resources', '[]', error='path_conflict')
+        self.call('b', 'checkpoint', waiting, '--summary', 'Request board',
+                  '--resources', 'board:lab', error='resource_conflict')
+        held = self.call('a', 'task', 'show', holder)
+        self.assertEqual((held['revision'], held['summary'], held['resources']), (2, '', ['board:lab']))
+        released = self.call('a', 'checkpoint', holder, '--progress', 'Board available',
+                             '--resources', '[]')
+        self.assertEqual((released['paths'], released['resources']), (['docs', 'src/license'], []))
+        self.assertEqual(released['owner_session_id'], self.ids['a'])
+        self.call('b', 'checkpoint', waiting, '--summary', 'Testing', '--resources', 'board:lab')
+        conflict = self.call('b', 'checkpoint', waiting, '--summary', 'Request files',
+                             '--paths', 'docs/readme', error='path_conflict')
+        self.assertEqual(conflict['error']['details']['task_id'], holder)
+
+    def test_cancel_open_ticket_keeps_history_and_summary_counts(self):
+        ticket = self.task('Superseded', ['src'])['id']
+        request = ('cancel', ticket, '--reason', 'Duplicate', '--expected-revision', '1',
+                   '--idempotency-key', 'cancel-once')
+        cancelled = self.call('b', *request)
+        self.assertEqual(cancelled, self.call('b', *request))
+        self.assertEqual((cancelled['status'], cancelled['revision'], cancelled['owner_session_id'],
+                          cancelled['summary']), ('cancelled', 2, None, 'Duplicate'))
+        self.call('a', 'claim', ticket, error='invalid_state')
+        self.call('a', 'cancel', ticket, '--reason', 'Again', error='invalid_state')
+        events = self.call('a', 'events', '--task', ticket)['items']
+        self.assertEqual([e['kind'] for e in events], ['task.created', 'task.cancelled'])
+        self.assertEqual((events[-1]['actor_session_id'], events[-1]['data']['reason']),
+                         (self.ids['b'], 'Duplicate'))
+        self.assertEqual(self.call('a', 'status', '--status', 'cancelled')['items'], [cancelled])
+        active = self.task('Active', ['src'])['id']
+        self.call('a', 'claim', active)
+        self.call('b', 'cancel', active, '--reason', 'Race', '--expected-revision', '1',
+                  error='revision_conflict')
+        self.call('a', 'cancel', active, '--reason', 'Working', error='invalid_state')
+        summary = self.invoke('b', 'summary', readable=True, select_project=False)
+        self.assertEqual(summary.returncode, 0, self.safe(summary.stderr))
+        for item in ('All projects (1)', self.project['name'], self.project['id'], 'done=0',
+                     'cancelled=1', 'working=1', self.ids['a'], active):
+            self.assertIn(item, summary.stdout)
+
     def test_worktree_resolution_named_resources_and_quiet_watchers(self):
         repo = self.root / 'repo'
         subprocess.run(['git', 'init', '-q', str(repo)], check=True)
