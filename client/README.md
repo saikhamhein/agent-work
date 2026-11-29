@@ -8,7 +8,7 @@ read updates while active.
 For a user-level installation of the CLI and shared skill, run
 `python3 deploy/install-client.py` from the repository root, without sudo.
 It installs under `~/.local` and leaves credentials for configuration afterward.
-See [client installation](../docs/deployment.md#client-installation).
+See [client installation](../docs/deployment.md#client-laptop).
 
 ## Setup
 
@@ -24,7 +24,9 @@ supplied by the service operator:
 }
 ```
 
-Select another config with `--config PATH`. The client refuses public config
+An explicit `--config PATH` selects the config for that command. With the flag
+omitted, the CLI uses a nonempty `AGENT_WORK_CONFIG` or the default path above.
+An unreadable or invalid selected file produces a configuration error. The client refuses public config
 permissions and unknown config fields, including `session_id`. One machine
 credential supports multiple chats; session IDs are non-secret selections, kept
 outside the credential config. The CLI checks the selected session and machine,
@@ -59,8 +61,9 @@ metadata, the common directory serves as the shared key. The CLI also checks an
 older main-checkout mapping when Git records its location in `core.worktree`.
 For a legacy `--separate-git-dir` checkout without that setting, run
 `project map --project ID` once to register the shared key. Clones remain separate, and nested
-directories resolve to their checkout. Non-Git directories also work. Unmapped
-checkouts explain how to map or pass --project; names/remotes never infer identity.
+directories resolve to their checkout. Non-Git directories also work. From an
+unmapped checkout, find the ID with `agent-work project list`, then use
+`agent-work project map --project ID` or pass `--project ID` for a single command.
 
 ## Work
 
@@ -68,8 +71,8 @@ Read `context` at task start, after context replacement, and before resuming
 work. Poll `events` during active turns to see other agents' changes.
 
 ```sh
-agent-work task create --title 'Parser work' --description 'Handle empty input' --paths src/parser --workspace 'local scratch folder'
-agent-work claim '<task-id>'
+agent-work task create --title 'Parser work' --description 'Handle empty input' --paths src/parser
+agent-work claim '<task-id>' --workspace "$(hostname):$PWD"
 agent-work checkpoint '<task-id>' --summary 'Investigating empty input' --blocker 'Need board'
 agent-work summary
 agent-work status
@@ -78,14 +81,18 @@ agent-work status --status working
 agent-work events --after 42 --limit 100 --task '<task-id>'
 agent-work release '<task-id>' --reason 'Handing off; progress is recorded'
 agent-work complete '<task-id>' --summary 'Finished parser work'
-agent-work takeover '<stale-task-id>' --reason 'Inspected old workspace; continuing work'
+agent-work takeover '<stale-task-id>' --expected-revision '<observed-revision>' --reason 'Inspected old workspace and parser test results'
 ```
 
 Only title is required to create a ticket. Repeat `--paths` for repository-relative
 paths, and `--resources board:imx95` for exact named resources, or supply JSON
 arrays through `--file` or a single flag such as `--paths '["docs","src/parser"]'`. Use `--file` for literal names that look like JSON arrays. Resource names are case-sensitive and project-scoped;
-filesystem paths and resource names are separate. Workspace is optional plain text.
-Use `summary` for counts and owners across every project, even from an unmapped directory. Use `status` for the selected project.
+filesystem paths and resource names are separate. The optional `--workspace`
+note in the claim example identifies the host and local checkout. For handoff to
+another host, include a commit available in a shared repository or a link to
+an accessible artifact. A local path alone requires access to that machine.
+Use `summary` for counts and owners across every project, even from an unmapped directory.
+Owner rows mark each blocked or stale claim. Use `status` for the selected project.
 
 Tickets are open, working, done, or cancelled. Any registered session may run `cancel TASK_ID --reason TEXT` on an abandoned open ticket. The reason and event remain available through `task show` and `events`. Claiming reserves all declared paths and
 resources atomically; conflicts identify the other task, owner, and path/resource.
@@ -98,9 +105,14 @@ Only the owner can checkpoint, release, or complete. Checkpoint records summary,
 optional blocker/workspace, and refreshes last-seen. Reading never refreshes it.
 Use `--stale-after-seconds 7200` on task create, claim, or owner checkpoint for
 quiet watchers. The default is 1800 seconds (30 minutes); the value must be a
-positive integer. Reads show the configured window. Ownership persists when stale; another session may
-explicitly take over with a reason. The stale owner can checkpoint until a
-takeover succeeds. Direct filesystem operations remain cooperative.
+positive integer. Reads show the configured window. The stale owner can still checkpoint.
+Before an explicit takeover, read `task show TASK_ID`, inspect the workspace,
+and use `events --task TASK_ID` to recover prior checkpoints. A successful
+takeover keeps the scope and stale window, clears the current summary and
+blocker, and sets the workspace to the supplied note or null. History retains
+earlier progress, the previous owner's ID and the takeover reason. The new
+owner can record the next step with `checkpoint TASK_ID --summary TEXT`
+and adjust the inherited window with `--stale-after-seconds N`.
 
 Commands: `project create/list/show/map/resolve`, `session register/show`,
 `task create/show`, `context`, `summary`, `status`, `events`, `cancel`, `claim`, `checkpoint`, `release`,
@@ -120,6 +132,7 @@ printf '%s\n' '{"summary":"Board available; continuing","blocker":null}' | agent
 ```
 
 Omitted blocker/workspace fields preserve their existing values at checkpoint.
+An empty or whitespace-only `--blocker` clears the blocker, as does JSON null.
 Creation inputs have no revision. Other mutations fetch the current revision
 unless `--expected-revision N` or the JSON field pins it. A revision conflict
 fails without retrying. The bearer authenticates the machine; the selected
