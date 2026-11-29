@@ -583,6 +583,18 @@ class ClientTests(unittest.TestCase):
             self.assertEqual((code, result), (1, envelope))
         self.assertEqual(sum(c[0] == 'POST' for c in self.calls), 3)
 
+    def test_summary_blocker_marker_matches_unicode_whitespace_counts(self):
+        for blocker, count in (('\x1c', 1), ('\x1d', 1), ('\x1e', 1), ('\x1f', 1), ('\u2003', 0)):
+            with self.subTest(blocker=ascii(blocker)):
+                counts = {'working': 1, 'blocked': count}
+                summary = {'as_of': TASK['updated_at'], 'totals': counts,
+                           'projects': [{'project': PROJECT, 'counts': counts}],
+                           'owners': [{'session': SESSION, 'tasks': [dict(TASK, blocker=blocker)]}]}
+                text = client.render(summary)
+                self.assertIn(f'blocked={count}', text)
+                owner_row = next(line for line in text.splitlines() if TASK['title'] in line)
+                self.assertEqual(owner_row.count('[blocked]'), count)
+
     def test_text_status_shows_real_owner_paths_progress_blocker_and_freshness(self):
         owner = dict(SESSION, id='other-owner', provider='claude', machine='other-machine', native_chat_id='other-chat')
         context = dict(CONTEXT, tasks=[dict(TASK, owner_session_id=owner['id'])], sessions=[SESSION, owner])

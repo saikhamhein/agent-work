@@ -440,6 +440,11 @@ def task_lines(task, sessions=None):
             f"  progress: {task['summary'] or '-'}; blocker: {task.get('blocker') or '-'}"]
 
 
+def has_blocker(text):
+    # Python's isspace() includes four ASCII separators outside Unicode White_Space.
+    return any(not char.isspace() or '\x1c' <= char <= '\x1f' for char in text or '')
+
+
 def render(value, status_filter=None):
     if 'totals' in value and 'projects' in value and 'owners' in value:
         def counts(row):
@@ -456,7 +461,7 @@ def render(value, status_filter=None):
             session = entry['session']
             lines.append(f"Owner {session['id']} ({session['provider']} / {session['machine']} / chat={session.get('native_chat_id') or '-'})")
             for task in entry['tasks']:
-                blocked = ' [blocked]' if (task.get('blocker') or '').strip() else ''
+                blocked = ' [blocked]' if has_blocker(task.get('blocker')) else ''
                 stale = ' [stale]' if task['stale'] else ''
                 lines.append(f"  {project_names[task['project_id']]} ({task['project_id']}): {task['id']} {task['title']}{blocked}{stale}")
         return '\n'.join(lines)
