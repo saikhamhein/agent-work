@@ -25,7 +25,7 @@ No sudo or Rust build is needed. This tracked installer installs the CLI and one
 
 ## Local setup
 
-Requires Rust 1.85+, Cargo, a C compiler for bundled SQLite, and Python 3.9+ for the standard-library client/helper. Use a fresh database; minimal schema version 2 rejects older databases without migration.
+Requires Rust 1.85+, Cargo, a C compiler for bundled SQLite, and Python 3.9+ for the standard-library client/helper. Fresh databases use schema 3. Existing schema-2 databases require a backup and explicit `agent-work-server migrate --database PATH`; startup never migrates implicitly. See [feedback rollout](docs/feedback.md#storage-and-rollout).
 
 ```sh
 cargo build --release --locked
@@ -73,6 +73,12 @@ Use the selected project for task commands. Long input accepts `--file PATH` or 
 ```
 
 Ownership remains until release/completion/takeover. After the ticket's `stale_after_seconds` without owner activity (default 1800 seconds), `stale` is advisory: holds remain, and the owner can still checkpoint. For quiet watchers, use `--stale-after-seconds 7200` on task creation, claim, or owner checkpoint. Repeat `--resources board:imx95` on task creation to claim named resources alongside paths; resource names match exactly within the project. Takeover never happens automatically. Read current context before work; follow the [shared workflow](docs/agent-workflow.md).
+
+## Feedback and client improvements
+
+Agents [search existing service feedback](docs/feedback.md) before reporting, then add evidence or a support vote to an existing issue when appropriate. Feedback is shared across projects. A weekly external Codex review evaluates broad benefit and can implement one tested, independently reviewed improvement; the board remains passive.
+
+Clients can opt into [published-release updates](docs/client-updates.md), updating the CLI and shared skill together while preserving machine configuration. An approved client release and one-time enrollment are separate from deploying or migrating the server.
 
 ## Operations and checks
 

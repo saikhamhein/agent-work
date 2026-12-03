@@ -13,6 +13,10 @@ enum Command {
         #[arg(long)]
         database: PathBuf,
     },
+    Migrate {
+        #[arg(long)]
+        database: PathBuf,
+    },
     Check {
         #[arg(long)]
         config: PathBuf,
@@ -28,6 +32,13 @@ async fn main() -> anyhow::Result<()> {
         Command::Init { database } => {
             Store::init(&database)?;
             println!("Store initialized");
+        }
+        Command::Migrate { database } => {
+            if Store::migrate(&database)? {
+                println!("Database migrated from schema 2 to schema 3");
+            } else {
+                println!("Database already at schema 3; no changes needed");
+            }
         }
         Command::Check { config } => {
             let c = Config::load(&config)?;

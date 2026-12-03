@@ -910,7 +910,7 @@ fn missing_old_unknown_and_existing_stores_are_refused_without_mutation() {
     let missing = temp.path().join("missing.sqlite");
     assert!(Store::open(&missing).is_err());
     assert!(!missing.exists());
-    for version in [1, 999] {
+    for version in [1, 2, 999] {
         let path = temp.path().join(format!("schema-{version}.sqlite"));
         {
             let db = rusqlite::Connection::open(&path).unwrap();
@@ -927,7 +927,7 @@ fn missing_old_unknown_and_existing_stores_are_refused_without_mutation() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        2
+        3
     );
     assert!(Store::init(&fresh).is_err());
     Store::open(&fresh).unwrap();

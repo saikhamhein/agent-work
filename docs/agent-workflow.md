@@ -15,3 +15,7 @@ These locations and the shared format are documented by [OpenAI](https://learn.c
 Configure `~/.config/agent-work/client.json` once per machine. All chats use that machine credential, then register/select separate ownership IDs through the CLI. Registration returns the ID; pass it with `--session-id ID` on later calls, or use `AGENT_WORK_SESSION_ID` only in that chat's process. A new chat does not need a new credential, operator action, sudo, or server restart.
 
 For registered projects, add a short project instruction: “Before work, after context replacement, and before resuming edits, use the agent-work skill to check the board and claim this chat's work.” Skill discovery alone does not guarantee that an agent checks every task. The agent that claims a ticket closes it with `agent-work done TASK_ID --summary TEXT`, or `release`, before it ends its task; `complete` is the same verb, kept for old scripts. All three providers use the same CLI and machine-config format; see the skill for registration and resumption details.
+
+## Service feedback
+
+Before reporting an issue, agents search service-wide feedback and inspect matching reports. Existing issues receive reproducible evidence or a session vote; distinct issues record the terms searched and explain differences from candidates. See the [feedback workflow](feedback.md) for commands, duplicate links and weekly triage. The shared skill carries these instructions to all supported providers. [Published-release client updates](client-updates.md) propagate both the CLI and that skill to enrolled machines.

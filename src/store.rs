@@ -33,16 +33,52 @@ impl Store {
         let mut db = connect(path)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("schema.sql"))?;
+        tx.execute_batch(include_str!("feedback_schema.sql"))?;
         tx.commit()?;
         Ok(())
+    }
+    /// Explicitly upgrade schema 2; never called by open/check/serve.
+    /// Returns true if migrated, false if already at schema 3.
+    pub fn migrate(path: &Path) -> anyhow::Result<bool> {
+        anyhow::ensure!(path.is_absolute(), "database must be absolute");
+        // READ_WRITE without CREATE refuses a missing database.
+        let mut db = connect(path)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
+        anyhow::ensure!(
+            matches!(version, 2 | 3),
+            "unsupported database schema {version}; migration requires schema 2 or 3"
+        );
+        // Verify the legacy tables before changing anything; a mislabeled or partial
+        // database must not be reported as successfully migrated.
+        for sql in [
+            "SELECT id,body FROM sessions LIMIT 0",
+            "SELECT id,body FROM projects LIMIT 0",
+            "SELECT id,project_id,body FROM tasks LIMIT 0",
+            "SELECT machine,checkout_path,project_id,created_by FROM mappings LIMIT 0",
+            "SELECT id,project_id,task_id,actor_session_id,kind,data,created_at FROM events LIMIT 0",
+            "SELECT session_id,key,method,path,body,status,response FROM idempotency LIMIT 0",
+        ] {
+            tx.prepare(sql)?;
+        }
+        if version == 2 {
+            tx.execute_batch(include_str!("feedback_schema.sql"))?;
+        } else {
+            validate_feedback_schema(&tx)?;
+        }
+        tx.commit()?;
+        Ok(version == 2)
     }
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         // Inspect versions read-only: an older database is never migrated or repaired.
         let probe = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let version = probe.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
         anyhow::ensure!(
-            probe.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 2,
-            "unsupported database schema"
+            version != 2,
+            "database schema 2 requires explicit migration; back up the database, then run agent-work-server migrate --database PATH"
         );
+        anyhow::ensure!(version == 3, "unsupported database schema {version}");
+        validate_feedback_schema(&probe)?;
         probe.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get::<_, i64>(0))?;
         drop(probe);
         Ok(Self {
@@ -359,6 +395,10 @@ fn read(
     at: i64,
 ) -> Result<Value> {
     let parts = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
+    if parts.get(1) == Some(&"feedback") {
+        registered_session(db, actor)?;
+        return crate::feedback::read(db, &parts, q);
+    }
     let query = |key: &str| q.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
     match parts.as_slice() {
         ["v1", "health"] => {
@@ -452,4 +492,15 @@ fn read(
         }
         _ => Err(Error::not_found()),
     }
+}
+
+fn validate_feedback_schema(db: &Connection) -> anyhow::Result<()> {
+    for sql in [
+        "SELECT seq,id,created_by,source_project_id,duplicate_of,implementation_task_id,body FROM feedback LIMIT 0",
+        "SELECT id,feedback_id,author_session_id,text,created_at FROM feedback_comments LIMIT 0",
+        "SELECT feedback_id,session_id,created_at FROM feedback_votes LIMIT 0",
+    ] {
+        db.prepare(sql)?;
+    }
+    Ok(())
 }

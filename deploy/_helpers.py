@@ -18,10 +18,14 @@ def run(command):
 
 def fingerprint(database):
     with contextlib.closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as db:
-        if db.execute('PRAGMA user_version').fetchone()[0] != 2:
-            raise ValueError('Expected board schema 2')
+        version = db.execute('PRAGMA user_version').fetchone()[0]
+        if version not in (2, 3):
+            raise ValueError('Expected board schema 2 or 3')
         result = {}
-        for table in ('sessions', 'projects', 'tasks', 'mappings', 'events', 'idempotency'):
+        tables = ('sessions', 'projects', 'tasks', 'mappings', 'events', 'idempotency')
+        if version == 3:
+            tables += ('feedback', 'feedback_comments', 'feedback_votes')
+        for table in tables:
             rows = sorted(db.execute('SELECT * FROM ' + table).fetchall(), key=repr)
             result[table] = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
         return result

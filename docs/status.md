@@ -1,4 +1,24 @@
-# Current handoff — 2026-11-30
+# Current handoff — 2026-12-03
+
+## Approved rollout in progress
+
+The user approved publishing, live migration and client enrollment on 2026-12-03. Release candidate v0.2.0 passed fresh validation: 45 Rust tests, 46 CLI tests, 61 Python acceptance tests, formatting and Clippy. The version-only root package change to 0.2.0 was followed by a locked release build; binary SHA256 is `2a692d12c09f19dae8bd7a0eb1d0b7bca8d54c3e373339ee3f827a35a6fd057a`. The new rollback-aware server helper passed nine focused tests and fresh independent review at 9/10, including preserving post-start writes instead of restoring stale ownership. It also passed WAL snapshot and populated schema-3 preservation probes. CI now covers PR and main-branch changes.
+
+The office client's Tailscale identity check was completed and its private repository access verified. The installed server remains schema 2 until the live step completes. Deployment/release/enrollment evidence will replace this in-progress note after execution.
+
+## Research review and feedback implementation
+
+Two AI research teams reviewed source `a3d80de050578fa59f2be5646226b0a97bf3796b`, including a blind second opinion and an explicit comparison. See the [synthesis and full reports](swarm-review-2026-12-03.md). Both favor retaining the passive ownership core, testing artifact-specific handoffs and measuring useful output/cost. Their confidence is not evidence of a productivity multiplier.
+
+The user expanded scope to service-wide searchable feedback, comments, session support votes, explicit duplicate links and weekly implementation review. Backend, CLI and independent QA are implemented locally, including explicit schema 2→3 migration. A fresh code review found and verified the fix for exact creation replay after a lost response; its final confidence is 9/10. See [feedback workflow](feedback.md) and [code review](swarm-review-2026-12-03/feedback-code-review.md).
+
+Validation so far: 18 Rust library tests, 27 Rust integration tests, 37 Python acceptance tests and all 46 CLI tests passed. The CLI suite was rerun by the coordinator after the retry fix; its localhost test server required the supported sandbox escalation. The original baseline was freshly compiled from an archive of exact `a3d80de`; two new assertions failed there before passing on the implementation. These are working-tree checks, not certification of a deployed revision. QA's final observed server SHA256 was `6833ba1089e2dbe441b555f42bf108c96001e4558fbcb890aac03220fd2d4798`.
+
+Codex automation `review-agent-work-feedback` is ACTIVE for Mondays at 09:00 Asia/Singapore, with at most one eligible bounded improvement per run. It checks feature availability first and reports an upgrade prerequisite if the installed service lacks feedback. It does not migrate, merge, publish or deploy automatically.
+
+Published-release client updating is implemented locally and independently reviewed at 9/10 confidence, with no open findings. It updates CLI and shared skill together after bundle/API checks. The author passed 23 updater and 24 installer checks; the independent reviewer passed four focused recovery/config/rollback checks. The review identified and verified fixes for hard-interrupted enrollment recovery and missing-config compatibility bypass. See [updater review](swarm-review-2026-12-03/updater-code-review.md) and [enrollment/release instructions](client-updates.md). Real macOS scheduler execution, private GitHub release fetching and live enrollment remain unverified; generated scheduler files and mocked release flows were checked. Explicit enrollment, a published release and server rollout remain separate. No live database, installed client, service or credential has been changed by this work. Current work is uncommitted local source. An unpublished candidate exists at `/tmp/agent-work-release-candidate-20261203/agent-work-client-v0.2.0.zip`; its payload was compared byte-for-byte with the current CLI/skill and manifest hashes verified. SHA256: `a2dd6c6bab1d40cf82ba96330e35d98d1e852ac47ea3c7de5a6ad6a715e438c8`. The version is a local candidate, not a published tag or release. The following deployment section is a historical record and does not establish the installed revision today.
+
+## Historical deployment handoff — 2026-11-30
 
 Agent Work is running on **sai-rog as a systemd user service**, with the **sai-Latitude-5550 office client updated**. Both machines now use the worktree, stale-window and named-resource fixes. Authentication remains once per machine, with separate chat ownership IDs. Use the [deployment runbook](deployment.md) and [shared agent instructions](agent-workflow.md).
 
@@ -18,7 +38,7 @@ The development checkout based on `7cf2de6` adds [`GET /v1/summary`](api-contrac
 
 Local verification passed all 34 Rust tests, formatting, Clippy, and an authenticated HTTP smoke test using a temporary server and database.
 
-## Current deployment
+## Historical deployed artifacts — recorded 2026-11-30
 
 Deployed code revision: `79cd456ab0138c160fb19173233e93a649c88ff1`. ROG has the matching release server, CLI and shared skill; the office laptop has the matching CLI and shared skill. Office installation used a temporary, hash-checked bundle; its existing checkout edits were preserved.
 

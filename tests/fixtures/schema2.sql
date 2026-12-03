@@ -1,0 +1,11 @@
+CREATE TABLE sessions(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE projects(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE tasks(id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), body TEXT NOT NULL);
+CREATE INDEX tasks_project ON tasks(project_id);
+CREATE TABLE mappings(machine TEXT NOT NULL, checkout_path TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id), created_by TEXT NOT NULL REFERENCES sessions(id), PRIMARY KEY(machine,checkout_path));
+CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT REFERENCES projects(id), task_id TEXT REFERENCES tasks(id), actor_session_id TEXT NOT NULL REFERENCES sessions(id), kind TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE INDEX events_project ON events(project_id,id);
+CREATE TRIGGER events_no_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT,'append only'); END;
+CREATE TRIGGER events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT,'append only'); END;
+CREATE TABLE idempotency(session_id TEXT NOT NULL REFERENCES sessions(id), key TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, body TEXT NOT NULL, status INTEGER NOT NULL, response TEXT NOT NULL, PRIMARY KEY(session_id,key));
+PRAGMA user_version=2;

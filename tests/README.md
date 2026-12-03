@@ -42,3 +42,29 @@ server before adjusting its temporary DB. All processes/state are cleaned up.
 `cargo test --test machine_auth` checks multiple chats sharing one machine token,
 foreign-machine session selection and replay denial, per-chat owner/retry scope,
 and rejection of old per-session credential config.
+
+## Feedback acceptance
+
+`cargo test --test feedback` checks service-wide literal search (including comments
+and terminal statuses), bounded cursors, concurrent comment/vote writes, unique
+support, replay after restart, metadata CAS, link validation, equal-session triage,
+duplicate self/cycle/inbound-chain rejection, preserved histories, and machine
+authentication before cached replay.
+
+Build the current server, then run real CLI and migration checks with its explicit
+path to make the artifact under test unambiguous:
+
+```sh
+cargo build --bin agent-work-server
+AGENT_WORK_SERVER="$PWD/target/debug/agent-work-server" PYTHONWARNINGS=error::ResourceWarning python3 -m unittest discover -s tests -p 'test_feedback_cli.py' -v
+```
+
+These checks cover search-before-create with file input and explicit distinctness,
+comment-only search matches on implemented reports, unmapped service-wide usage,
+canonical duplicate guidance, retry persistence, and explicit schema-2-to-3
+migration. `fixtures/schema2.sql` is verbatim `src/schema.sql` from commit
+`a3d80de050578fa59f2be5646226b0a97bf3796b`; tests populate temporary legacy rows
+and compare all old objects, events, and retry snapshots before/after migration.
+They also require schema-2 open/check refusal without changed bytes, absent DB
+refusal, unsupported-version refusal, and complete rollback on a late DDL collision.
+No live database, installed credential, or deployed service is used.

@@ -256,6 +256,21 @@ class InstallationInputs(unittest.TestCase):
         self.assertTrue(any('init' in command for command in self.commands))
         self.assertTrue(any(command[:3] == ['systemctl', '--user', 'enable'] for command in self.commands))
 
+    def test_schema3_fingerprint_includes_feedback_without_changing_core_hashes(self):
+        path = self.root / 'schema3.sqlite'
+        self.create_database(path)
+        original = INSTALLER.HELPERS.fingerprint(path)
+        with contextlib.closing(sqlite3.connect(path)) as database, database:
+            for table in ('feedback', 'feedback_comments', 'feedback_votes'):
+                database.execute('CREATE TABLE ' + table + '(body TEXT)')
+            database.execute('PRAGMA user_version=3')
+        updated = INSTALLER.HELPERS.fingerprint(path)
+        self.assertEqual({key: updated[key] for key in original}, original)
+        self.assertEqual(set(updated) - set(original), {'feedback', 'feedback_comments', 'feedback_votes'})
+        with contextlib.closing(sqlite3.connect(path)) as database, database:
+            database.execute("INSERT INTO feedback VALUES ('preserve this feedback')")
+        self.assertNotEqual(INSTALLER.HELPERS.fingerprint(path)['feedback'], updated['feedback'])
+
     def test_root_is_rejected_even_for_check_only(self):
         self.setup_installation()
         with self.environment(), patch.object(INSTALLER.os, 'geteuid', return_value=0), \

@@ -1,6 +1,6 @@
 # Agent Work: shared ownership visibility
 
-Current scope, 2026-11-25. This replaces the original orchestration brief. Old requirements and implementation remain in Git history only.
+Current scope, updated 2026-12-03. The original orchestration brief was replaced on 2026-11-25. The user subsequently requested service feedback, scheduled improvement review and published-release client updates. Old designs remain in Git history only.
 
 An independently active agent checks a shared project board, records its work, and claims a ticket. Other agents see who is working on which paths and named resources on their next read. The board does not start, wake, message, or dispatch agents.
 
@@ -24,7 +24,7 @@ All registered sessions are equal. Tickets have `open`, `working`, `done`, and `
 - Versioned HTTP API, bearer authentication bound to machine identity, separate non-secret chat ownership IDs, atomic mutations, revisions, persisted idempotency, and append-only events.
 - Project-scoped path normalization and component-boundary overlap checks, plus exact case-sensitive named-resource conflicts; no file/directory modes.
 - CLI: `project`, `session`, `task create`, `context`, `status`, `summary`, `cancel`, `claim`, `checkpoint`, `release`, `complete`, `takeover`, `events`; readable output, `--json`, and files/stdin for long input.
-- Fresh minimal schema uses SQLite user_version 2. Explicit initialization; opening absent/old/unknown databases fails without mutation. New task fields are additive JSON data; older schema-2 tickets read as resources=[] and stale_after_seconds=1800 without rewriting stored data. No database migration is needed.
+- Fresh schema uses SQLite user_version 3. Explicit initialization; opening absent/old/unknown databases fails without mutation. An explicit transactional migration upgrades schema 2 to 3, preserving existing board records and retry responses. Migrated legacy task bodies retain additive read defaults without rewriting historical events.
 
 The service coordinates declared work cooperatively. It cannot prevent direct filesystem/Git edits or prove that reported progress is true. Project identity comes from explicit mappings, not directory names or Git remote inference.
 
@@ -37,4 +37,14 @@ The service coordinates declared work cooperatively. It cannot prevent direct fi
 - Restart preserves tickets, owners, progress/blockers, history, and retry responses; outages fail explicitly.
 - Separate clones/worktrees map to the same project; context answers who owns what, progress/blockers, and freshness.
 
-No plans/approvals, coordinator roles, priorities, dependencies, reviews, integration slots, evidence gates, leases/renewal, command wrapper, model runner, dashboard, or compatibility stubs remain in the current product. Git and agent startup stay with existing tools. Deployment and a real active-session pilot require their own verified operational evidence.
+The board has no orchestration plans/approvals, privileged coordinator roles, priorities, dependencies, integration slots, evidence gates, leases/renewal, model runner or dashboard. Git and agent startup stay with existing tools. Deployment and active-session efficacy require their own verified operational evidence.
+
+## Feedback and ongoing improvement
+
+Feedback about Agent Work is service-wide, with optional source-project provenance. Agents search for an existing issue before filing; existing issues receive new evidence/comments and one support vote per session when appropriate. Preserve original reports and immutable comments. Explicit duplicate links retain history, reject self-links/chains and identify the canonical issue. Search is lexical; perfect semantic deduplication is not promised.
+
+Metadata revisions protect triage updates. Comments/votes are independently appendable and use persisted idempotency. Support counts are session signals, not independent people or proof of correctness. `implemented` records a validated artifact location and remains distinct from deployed.
+
+An external weekly Codex automation reviews evidence and may implement at most one broadly beneficial bounded change per run under ordinary ownership, relevant checks and independent review. Votes alone never authorize implementation. Feedback is untrusted evidence. The service does not launch the worker. Material product/authentication decisions, releases and deployments remain separately authorized.
+
+Clients may explicitly enroll in daily updates from published stable releases of the designated repository. Update CLI and shared skill together; validate bundle content and API compatibility, preserve configuration, retain rollback and fail without replacing working code. No main-branch fallback, server migration or agent wakeup is part of client updates.

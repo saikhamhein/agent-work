@@ -43,6 +43,9 @@ pub(crate) fn mutate(
     at: i64,
 ) -> Result<(u16, Value)> {
     let parts = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
+    if parts.get(1) == Some(&"feedback") {
+        return crate::feedback::mutate(db, actor, &parts, b, at);
+    }
     match parts.as_slice() {
         ["v1", "sessions"] => {
             fields(b, &["provider", "machine", "native_chat_id"])?;
