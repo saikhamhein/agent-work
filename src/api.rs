@@ -72,6 +72,9 @@ fn supported(method: &str, path: &str) -> bool {
             "GET",
             ["v1", "health"]
                 | ["v1", "summary"]
+                | ["v1", "feedback"]
+                | ["v1", "feedback", _]
+                | ["v1", "feedback", _, "comments" | "events"]
                 | ["v1", "sessions", "me"]
                 | ["v1", "projects"]
                 | ["v1", "projects", _]
@@ -87,6 +90,8 @@ fn supported(method: &str, path: &str) -> bool {
             ["v1", "sessions"]
                 | ["v1", "projects"]
                 | ["v1", "projects", _, "mappings" | "tasks"]
+                | ["v1", "feedback"]
+                | ["v1", "feedback", _, "comments" | "vote" | "update"]
                 | [
                     "v1",
                     "tasks",

@@ -225,11 +225,18 @@ SCHEMAS = {
     'checkpoint': ('summary', 'blocker', 'workspace', 'stale_after_seconds', 'paths[]', 'resources[]'),
     'cancel': ('reason',),
     'release': ('reason',), 'complete': ('summary',), 'takeover': ('reason', 'workspace'),
+    'feedback create': ('title', 'description', 'category', 'source_project_id'),
+    'feedback comment': ('text',), 'feedback vote': (),
+    'feedback update': ('reason', 'status', 'duplicate_of', 'implementation_task_id', 'implementation_ref'),
 }
 REQUIRED = {'project create': 'name', 'session register': 'provider',
             'task create': 'title', 'checkpoint': 'summary', 'release': 'reason',
             'complete': 'summary', 'takeover': 'reason', 'cancel': 'reason'}
-CREATIONS = ('project create', 'session register', 'task create')
+REQUIRED.update({'feedback create': 'title', 'feedback comment': 'text', 'feedback update': 'reason'})
+CREATIONS = ('project create', 'session register', 'task create', 'feedback create',
+             'feedback comment', 'feedback vote')
+FEEDBACK_STATUSES = ('open', 'accepted', 'implemented', 'declined', 'duplicate')
+FEEDBACK_CATEGORIES = ('bug', 'improvement', 'docs')
 TASK_ACTIONS = ('claim', 'checkpoint', 'release', 'complete', 'takeover', 'cancel')
 # `done` is `complete` under a name Bash does not treat as a builtin.
 ALIASES = {'done': 'complete'}
@@ -256,7 +263,9 @@ def parser():
     commands = root.add_subparsers(dest='command', required=True)
     leaves = {}
     for name, actions in {'project': ('create', 'list', 'show', 'map', 'resolve'),
-                          'session': ('register', 'show'), 'task': ('create', 'show')}.items():
+                          'session': ('register', 'show'), 'task': ('create', 'show'),
+                          'feedback': ('list', 'search', 'show', 'create', 'comment',
+                                       'comments', 'vote', 'update', 'events')}.items():
         family = commands.add_parser(name)
         globals_for(family)
         subs = family.add_subparsers(dest='action', required=True)
@@ -302,10 +311,35 @@ def parser():
             leaf.add_argument('--after', type=int, default=0)
             leaf.add_argument('--limit', type=int, default=100)
             leaf.add_argument('--task', dest='task_id')
+        if name.startswith('feedback '):
+            action = name.split()[1]
+            if action in ('show', 'comment', 'comments', 'vote', 'update', 'events'):
+                leaf.add_argument('feedback_id')
+            if action in ('list', 'search', 'comments', 'events'):
+                leaf.add_argument('--after', type=int, default=0)
+                leaf.add_argument('--limit', type=int, default=50)
+            if action in ('list', 'search'):
+                leaf.add_argument('query' if action == 'search' else '--query')
+                leaf.add_argument('--status', choices=FEEDBACK_STATUSES)
+                leaf.add_argument('--category', choices=FEEDBACK_CATEGORIES)
+            if action == 'create':
+                mode = leaf.add_mutually_exclusive_group(required=True)
+                mode.add_argument('--search-query',
+                                  help='Search broad symptoms before creating; required for new reports even with --file.')
+                mode.add_argument('--retry', action='store_true',
+                                  help='Explicit exact replay: requires original --file body and --idempotency-key; no field overrides.')
+                leaf.add_argument('--distinct-reason',
+                                  help='Explain why this differs from search candidates; saved in description.')
     return root
 
 
 def input_body(args):
+    if args.operation == 'feedback create' and args.retry:
+        if not args.file or not args.idempotency_key:
+            raise WorkError('invalid_request', '--retry requires the original --file body and --idempotency-key.')
+        if (args.distinct_reason is not None or args.expected_revision is not None or
+                any(hasattr(args, field) for field in SCHEMAS['feedback create'])):
+            raise WorkError('invalid_request', '--retry does not accept body field flags, --distinct-reason, or --expected-revision; replay the original file unchanged.')
     body = {}
     if args.file:
         try:
@@ -335,7 +369,100 @@ def input_body(args):
     if 'stale_after_seconds' in body and (type(body['stale_after_seconds']) is not int or
             not 1 <= body['stale_after_seconds'] <= 9223372036854775807):
         raise WorkError('invalid_request', 'stale_after_seconds must be a positive 64-bit integer.')
+    if args.operation.startswith('feedback '):
+        validate_feedback_body(args, body)
     return body
+
+
+def feedback_text(value, field, limit, nullable=False):
+    if nullable and value is None:
+        return
+    if not isinstance(value, str) or not value.strip() or '\x00' in value or len(value) > limit:
+        raise WorkError('invalid_request', f'{field} must be nonempty text without NUL, at most {limit} characters.')
+
+
+def validate_feedback_body(args, body):
+    limits = {'title': 200, 'description': 16000, 'text': 16000, 'reason': 16000,
+              'implementation_ref': 2000, 'source_project_id': 256,
+              'duplicate_of': 256, 'implementation_task_id': 256}
+    nullable = {'implementation_ref', 'source_project_id', 'duplicate_of', 'implementation_task_id'}
+    if args.operation == 'feedback create':
+        feedback_text(body.get('description'), 'description', 16000)
+        if not args.retry:
+            feedback_text(args.search_query, 'search-query', 16000)
+        if args.distinct_reason is not None:
+            feedback_text(args.distinct_reason, 'distinct-reason', 16000)
+    for field, limit in limits.items():
+        if field in body:
+            feedback_text(body[field], field, limit, field in nullable)
+    for field, choices in (('category', FEEDBACK_CATEGORIES), ('status', FEEDBACK_STATUSES)):
+        if field in body and body[field] not in choices:
+            raise WorkError('invalid_request', f'{field} must be one of: {", ".join(choices)}.')
+
+
+def feedback_search(api, query):
+    try:
+        return api.call('GET', '/feedback?' + urllib.parse.urlencode(query))
+    except WorkError as error:
+        if error.envelope['error']['code'] == 'not_found':
+            raise WorkError('feedback_unavailable',
+                            'This service does not expose feedback. Ask the operator to upgrade the service '
+                            'and explicitly migrate its database; no feedback was queued locally.') from None
+        raise
+
+
+def execute_feedback(api, args, body):
+    action = args.operation.split()[1]
+    if action in ('list', 'search', 'comments', 'events'):
+        maximum = 500 if action == 'events' else 100
+        if args.after < 0 or not 1 <= args.limit <= maximum:
+            raise WorkError('invalid_request', f'Feedback {action} requires after >=0 and limit in 1..{maximum}.')
+        query = {'after': args.after, 'limit': args.limit}
+        if action in ('list', 'search'):
+            if args.query is not None:
+                if len(args.query) > 16000 or '\x00' in args.query:
+                    raise WorkError('invalid_request', 'Feedback query must contain at most 16000 characters without NUL.')
+                query['q'] = args.query
+            for field in ('status', 'category'):
+                if getattr(args, field) is not None:
+                    query[field] = getattr(args, field)
+            return feedback_search(api, query)
+        path = '/feedback/' + quote(args.feedback_id) + '/' + action
+        return api.call('GET', path + '?' + urllib.parse.urlencode(query))
+    if action == 'create':
+        if args.retry:
+            # This is a deliberate replay of a prior preflighted request, not a
+            # new report. Searching again could find the original committed POST.
+            return api.call('POST', '/feedback', body, args.idempotency_key)
+        candidates = feedback_search(api, {'q': args.search_query, 'after': 0, 'limit': 100})
+        if (not isinstance(candidates.get('items'), list) or
+                any(not isinstance(item, dict) or not isinstance(item.get('id'), str) or
+                    not isinstance(item.get('status'), str) for item in candidates['items'])):
+            raise WorkError('invalid_response', 'Feedback search returned no valid candidate list; nothing created.')
+        if candidates['items'] and args.distinct_reason is None:
+            guidance = [{field: item.get(field) for field in ('id', 'title', 'status', 'duplicate_of')}
+                        for item in candidates['items']]
+            raise WorkError('feedback_candidates',
+                            'Inspect candidates with feedback show ID and feedback comments ID. '
+                            'For the same issue, use feedback comment ID --text TEXT and/or feedback vote ID '
+                            '(use duplicate_of for duplicates). For a different issue, provide --distinct-reason TEXT.',
+                            {'candidates': guidance, 'next_after': candidates.get('next_after'),
+                             'search_query': args.search_query})
+        if args.distinct_reason is not None:
+            note = '\n\nDistinct from search candidates: ' + args.distinct_reason
+            # Preserve an exact retry from the reported request body.
+            if not body['description'].endswith(note):
+                body['description'] += note
+            feedback_text(body['description'], 'description including distinctness reason', 16000)
+        path = '/feedback'
+    else:
+        path = '/feedback/' + quote(args.feedback_id)
+        if action == 'show':
+            return api.call('GET', path)
+        if action == 'update':
+            ensure_revision(api, body, path)
+        path += '/' + ('comments' if action == 'comment' else action)
+    return api.call('POST', path, body, args.idempotency_key or str(uuid.uuid4()))
 
 
 def project_id(api, args):
@@ -372,6 +499,8 @@ def execute(args):
             raise WorkError('identity_mismatch', 'Registered identity differs from the selected/generated session ID or machine.')
         return result
     me = api.identity()
+    if op.startswith('feedback '):
+        return execute_feedback(api, args, body)
     if op == 'session show':
         return me
     if op == 'project list':
@@ -479,8 +608,16 @@ def render(value, status_filter=None):
         return '\n'.join(lines)
     if 'status' in value and 'owner_session_id' in value:
         return '\n'.join(task_lines(value))
+    if 'category' in value and 'support_count' in value:
+        canonical = f"; canonical={value['duplicate_of']}" if value.get('duplicate_of') else ''
+        return (f"{value['id']} [{value['status']}/{value['category']}] r{value['revision']} {value['title']}\n"
+                f"  support={value['support_count']}; comments={value['comment_count']}{canonical}\n"
+                f"  {value['description']}\n"
+                f"  implementation task: {value.get('implementation_task_id') or '-'}; ref: {value.get('implementation_ref') or '-'}\n"
+                f"  resolution: {value.get('resolution') or '-'}")
     if 'items' in value:
-        parts = [render(item) for item in value['items']]
+        parts = [('\n'.join(render(item).splitlines()[:2]) if 'category' in item and
+                  'support_count' in item else render(item)) for item in value['items']]
         if value.get('next_after') is not None:
             parts.append(f"next_after: {value['next_after']}")
         return '\n'.join(parts) or '(none)'

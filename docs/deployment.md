@@ -51,7 +51,20 @@ Remove `--check-only` to install. Preflight verifies source/binary, destination 
 
 The server's machine config is installed as `client.json`. Other machine configs are staged privately in `~/.config/agent-work/machines/NAME.json`; distribute each only to its intended machine over SSH. Credentials never belong in Git or chat messages. No project, ticket or chat is invented by the installer.
 
-For later code updates, build the reviewed revision and run `deploy/install.py --update --expected-commit REVIEWED_FULL_COMMIT_SHA --binary-sha256 BUILT_BINARY_SHA256`. Omit `--machines-file`; the existing endpoint is read from the machine config. Existing database and machine credentials are reused. Never regenerate credentials merely to update code.
+For an existing server, use the rollout helper below. It supports a local HTTP client endpoint, explicit schema-2 upgrade and release-managed clients. The older installer's `--update` path is retained for compatibility but is not the schema-upgrade/enrolled-client rollout path. Never regenerate credentials merely to update code.
+
+```sh
+python3 deploy/rollout.py --check-only \
+  --expected-commit REVIEWED_FULL_COMMIT_SHA --binary-sha256 BUILT_BINARY_SHA256 \
+  --session-id EXISTING_LOCAL_SESSION_ID
+python3 deploy/rollout.py \
+  --expected-commit REVIEWED_FULL_COMMIT_SHA --binary-sha256 BUILT_BINARY_SHA256 \
+  --session-id EXISTING_LOCAL_SESSION_ID
+```
+
+Preflight requires a clean pinned checkout, the expected release binary, a healthy existing user service and a registered session belonging to the local machine. It rehearses migration on a consistent temporary copy. Execution stops the service, saves a checked private database snapshot and matching binary/configuration, migrates offline, verifies record preservation and starts the candidate. Authentication, existing session and feedback-read probes must pass. Credentials, service unit and Tailscale mappings are not edited. Client enrollment is separate.
+
+On failure, the helper retains failed data for inspection and restores the prior binary/database only when doing so cannot discard writes accepted after candidate startup. If newer writes exist, it retains the candidate generation and reports recovery-needed rather than resurrecting old ownership. The safe report identifies the private backup location; inspect it before any manual recovery.
 
 ## Operate and back up
 
@@ -83,3 +96,9 @@ PY
 ```
 
 Keep matching binaries/configs with protected backups. To restore, stop the user service, preserve the current database and all sidecars offline, restore a checked snapshot into an empty location, and start a compatible binary. Inspect context/history before continuing: a snapshot loses later events and can restore older ownership. Never overwrite an open database.
+
+## Feedback schema upgrade and client propagation
+
+The 2026-12-03 feedback source uses schema 3. Existing deployments must not be assumed upgraded from a source checkout alone. Stop the service, take and verify a consistent backup, run the new binary's explicit `migrate --database ABSOLUTE_PATH`, run `check`, then start and smoke-test core board and feedback operations. Keep the old binary and matching pre-upgrade database backup for recovery; an old binary cannot open schema 3. Automatic client updates never migrate server data.
+
+See [feedback rollout](feedback.md#storage-and-rollout) and [client release updates](client-updates.md). Published stable releases are the selected distribution channel. Each machine needs one-time updater enrollment and existing access to the private release repository. Client code and shared agent instructions move together; credentials remain machine-local. A tested local patch, approved draft PR and published release are different delivery stages.

@@ -1148,3 +1148,282 @@ async fn clearing_blocker_preserves_event_input_and_legacy_retry_snapshot() {
     assert_eq!(f.task(&task).await, result);
     assert_eq!(f.events().await, events);
 }
+
+#[test]
+fn feedback_migration_preserves_legacy_objects_and_is_explicit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("schema2.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("schema.sql")).unwrap();
+    db.execute_batch("INSERT INTO sessions VALUES('s','{\"id\":\"s\",\"machine\":\"m\"}');
+        INSERT INTO projects VALUES('p','{\"id\":\"p\"}');
+        INSERT INTO tasks VALUES('t','p','{\"id\":\"t\",\"project_id\":\"p\"}');
+        INSERT INTO mappings VALUES('m','/work','p','s');
+        INSERT INTO events VALUES(42,'p','t','s','task.created','{\"task_id\":\"t\"}','2020-01-01T00:00:00Z');
+        INSERT INTO idempotency VALUES('s','key','POST','/v1/projects','{}',201,'{\"id\":\"p\"}');").unwrap();
+    let snapshot = |db: &Connection| -> Vec<Vec<Vec<Value>>> {
+        [
+            "sessions",
+            "projects",
+            "tasks",
+            "mappings",
+            "events",
+            "idempotency",
+        ]
+        .into_iter()
+        .map(|table| {
+            let mut statement = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
+            let columns = statement.column_count();
+            statement
+                .query_map([], |r| {
+                    Ok((0..columns)
+                        .map(|i| match r.get_ref(i).unwrap() {
+                            rusqlite::types::ValueRef::Null => Value::Null,
+                            rusqlite::types::ValueRef::Integer(n) => json!(n),
+                            rusqlite::types::ValueRef::Text(s) => {
+                                json!(std::str::from_utf8(s).unwrap())
+                            }
+                            _ => panic!("unexpected fixture value"),
+                        })
+                        .collect())
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        })
+        .collect()
+    };
+    let original = snapshot(&db);
+    drop(db);
+    let bytes = std::fs::read(&path).unwrap();
+    let error = Store::open(&path).err().unwrap().to_string();
+    assert!(error.contains("explicit migration"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert!(Store::migrate(&path).unwrap());
+    let db = Connection::open(&path).unwrap();
+    assert_eq!(snapshot(&db), original);
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM feedback", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name='events'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        42
+    );
+    drop(db);
+    Store::open(&path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(!Store::migrate(&path).unwrap());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let missing = dir.path().join("missing.sqlite");
+    assert!(Store::migrate(&missing).is_err());
+    assert!(!missing.exists());
+}
+
+#[test]
+fn feedback_migration_failure_rolls_back_all_schema_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    for version in [0, 1, 2, 4] {
+        let path = dir.path().join(format!("bad-{version}.sqlite"));
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        // A collision occurs halfway through migration, after feedback itself is created.
+        db.execute_batch("CREATE TABLE feedback_comments(sentinel TEXT); INSERT INTO feedback_comments VALUES('preserve');").unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
+        drop(db);
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(Store::migrate(&path).is_err());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            bytes,
+            "failed migration changed schema {version}"
+        );
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='feedback'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+    }
+}
+
+#[tokio::test]
+async fn feedback_children_replay_and_transaction_failure_are_atomic() {
+    let f = Fixture::new().await;
+    let created = ok(
+        post(
+            &f.app,
+            "alice",
+            "/v1/feedback",
+            json!({"title":"Cursor problem","description":"Reproduction"}),
+        )
+        .await,
+        201,
+    );
+    let base = format!("/v1/feedback/{}", created["id"].as_str().unwrap());
+    let vote = ok(
+        post(&f.app, "bob", &format!("{base}/vote"), json!({})).await,
+        200,
+    );
+    let repeat = ok(
+        post(&f.app, "bob", &format!("{base}/vote"), json!({})).await,
+        200,
+    );
+    assert_eq!(vote, repeat);
+    let comment_body = json!({"text":"Minimal repro includes 100%_literal"});
+    let comment = request(
+        &f.app,
+        "carol",
+        "POST",
+        &format!("{base}/comments"),
+        comment_body.clone(),
+        Some("comment-key"),
+    )
+    .await;
+    assert_eq!(comment.0, 201);
+    assert_eq!(
+        request(
+            &f.app,
+            "carol",
+            "POST",
+            &format!("{base}/comments"),
+            comment_body,
+            Some("comment-key")
+        )
+        .await,
+        comment
+    );
+    let value = get(&f.app, "alice", &base).await;
+    assert_eq!(value["revision"], 1);
+    assert_eq!(value["updated_at"], created["updated_at"]);
+    assert_eq!(value["support_count"], 1);
+    assert_eq!(value["comment_count"], 1);
+    let events = get(&f.app, "alice", &format!("{base}/events")).await;
+    assert_eq!(events["items"].as_array().unwrap().len(), 3);
+    assert!(
+        events["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["project_id"].is_null() && e["task_id"].is_null())
+    );
+    let db = Connection::open(&f.path).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_feedback_event BEFORE INSERT ON events WHEN NEW.kind LIKE 'feedback.%' BEGIN SELECT RAISE(ABORT,'forced failure'); END;").unwrap();
+    for (action, body) in [
+        ("comments", json!({"text":"must roll back"})),
+        ("vote", json!({})),
+        (
+            "update",
+            json!({"expected_revision":1,"status":"accepted","reason":"must roll back"}),
+        ),
+    ] {
+        err(
+            post(&f.app, "alice", &format!("{base}/{action}"), body).await,
+            500,
+            "internal_error",
+        );
+    }
+    err(
+        post(
+            &f.app,
+            "alice",
+            "/v1/feedback",
+            json!({"title":"Must roll back","description":"detail"}),
+        )
+        .await,
+        500,
+        "internal_error",
+    );
+    assert_eq!(get(&f.app, "alice", &base).await, value);
+    assert_eq!(
+        get(&f.app, "alice", "/v1/feedback").await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        db.execute("UPDATE feedback_comments SET text='edit'", [])
+            .is_err()
+    );
+    assert!(db.execute("DELETE FROM feedback_votes", []).is_err());
+    db.execute_batch("DROP TRIGGER fail_feedback_event")
+        .unwrap();
+    ok(
+        post(&f.app, "alice", &format!("{base}/vote"), json!({})).await,
+        200,
+    );
+    assert_eq!(get(&f.app, "alice", &base).await["support_count"], 2);
+}
+
+#[tokio::test]
+async fn feedback_metadata_cas_does_not_conflict_with_concurrent_children() {
+    let f = Fixture::new().await;
+    let created = ok(
+        post(
+            &f.app,
+            "alice",
+            "/v1/feedback",
+            json!({"title":"Concurrent feedback","description":"Reproduction"}),
+        )
+        .await,
+        201,
+    );
+    let base = format!("/v1/feedback/{}", created["id"].as_str().unwrap());
+    let comment_path = format!("{base}/comments");
+    let update_path = format!("{base}/update");
+    let vote_path = format!("{base}/vote");
+    let (comment, update, vote1, vote2) = tokio::join!(
+        post(&f.app, "bob", &comment_path, json!({"text":"New evidence"})),
+        post(
+            &f.app,
+            "alice",
+            &update_path,
+            json!({"expected_revision":1,"status":"accepted","reason":"Reproduced"})
+        ),
+        post(&f.app, "carol", &vote_path, json!({})),
+        post(&f.app, "carol", &vote_path, json!({}))
+    );
+    ok(comment, 201);
+    ok(update, 200);
+    assert_eq!(ok(vote1, 200), ok(vote2, 200));
+    let current = get(&f.app, "bob", &base).await;
+    assert_eq!(current["revision"], 2);
+    assert_eq!(current["comment_count"], 1);
+    assert_eq!(current["support_count"], 1);
+    let (left, right) = tokio::join!(
+        post(
+            &f.app,
+            "alice",
+            &update_path,
+            json!({"expected_revision":2,"status":"declined","reason":"Not useful"})
+        ),
+        post(
+            &f.app,
+            "bob",
+            &update_path,
+            json!({"expected_revision":2,"status":"open","reason":"Needs evidence"})
+        )
+    );
+    let statuses = [left.0, right.0];
+    assert!(
+        statuses.contains(&200) && statuses.contains(&409),
+        "{left:?} {right:?}"
+    );
+    assert_eq!(get(&f.app, "alice", &base).await["revision"], 3);
+}

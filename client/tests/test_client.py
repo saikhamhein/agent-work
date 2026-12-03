@@ -28,6 +28,9 @@ TASK = {'id': 'task', 'project_id': 'project', 'title': 'Parser work', 'descript
         'summary': 'Investigating', 'blocker': 'Need board', 'revision': 7,
         'created_at': '2026-11-25T03:00:00Z', 'updated_at': '2026-11-25T03:00:00Z'}
 CONTEXT = {'project': PROJECT, 'session': SESSION, 'tasks': [TASK], 'sessions': [SESSION], 'latest_event_id': 42}
+FEEDBACK = {'id': 'feedback', 'title': 'Search failure', 'description': 'Repro steps',
+            'category': 'bug', 'status': 'open', 'revision': 3, 'support_count': 2,
+            'comment_count': 1, 'duplicate_of': None}
 
 
 class ClientTests(unittest.TestCase):
@@ -118,6 +121,204 @@ class ClientTests(unittest.TestCase):
         for argv in (['claim'], ['status', '--status', 'review'], ['status', '--task', 'task', '--status', 'open']):
             code, data, _ = self.invoke(*argv)
             self.assertEqual((code, data['error']['code']), (1, 'invalid_request'))
+        self.assertEqual(self.calls, [])
+
+    def test_feedback_search_paging_filters_and_servicewide_scope(self):
+        page = {'items': [FEEDBACK], 'next_after': 19}
+        self.handler = lambda m, p, b: (200, page) if p.startswith('/v1/feedback?') else None
+        with mock.patch.object(client, 'resolve_project', side_effect=AssertionError('No project lookup')):
+            code, result, _ = self.invoke('feedback', '--project', 'ignored', 'search', 'a%_ & b',
+                                         '--status', 'implemented', '--category', 'bug', '--after', '17', '--limit', '2')
+        self.assertEqual((code, result), (0, page))
+        query = client.urllib.parse.parse_qs(client.urllib.parse.urlsplit(self.calls[-1][1]).query)
+        self.assertEqual(query, {'q': ['a%_ & b'], 'status': ['implemented'], 'category': ['bug'],
+                                 'after': ['17'], 'limit': ['2']})
+        self.assertEqual(len(self.calls), 2)
+        for args in (['list', '--after', '-1'], ['list', '--limit', '101'],
+                     ['comments', 'feedback', '--limit', '0'], ['events', 'feedback', '--limit', '501']):
+            self.calls.clear()
+            code, result, _ = self.invoke('feedback', *args)
+            self.assertEqual((code, result['error']['code']), (1, 'invalid_request'))
+            self.assertFalse(any(c[1].startswith('/v1/feedback') for c in self.calls))
+
+    def test_feedback_create_requires_search_even_with_file(self):
+        for args, body in (([], {'title': 'New', 'description': 'Steps'}),
+                           (['--search-query', ' '], {'title': 'New', 'description': 'Steps'}),
+                           (['--search-query', 'symptoms'], {'title': 'New'}),
+                           (['--search-query', 'symptoms'], {'title': 'New', 'description': 'Steps', 'search_query': 'bypass'})):
+            code, result, _ = self.invoke('feedback', 'create', '--file', '-', *args, stdin=json.dumps(body))
+            self.assertEqual((code, result['error']['code']), (1, 'invalid_request'))
+        self.assertEqual(self.calls, [])
+
+    def test_feedback_create_searches_all_states_before_post(self):
+        self.handler = lambda m, p, b: (201, dict(FEEDBACK, **b)) if p == '/v1/feedback' else None
+        code, result, _ = self.invoke('feedback', 'create', '--search-query', 'symptom', '--file', '-',
+                                     stdin=json.dumps({'title': 'New', 'description': 'Steps', 'source_project_id': 'provenance'}))
+        self.assertEqual(code, 0, result)
+        self.assertEqual([(c[0], c[1]) for c in self.calls], [('GET', '/v1/sessions/me'),
+                         ('GET', '/v1/feedback?q=symptom&after=0&limit=100'), ('POST', '/v1/feedback')])
+        self.assertEqual(self.calls[-1][2], {'title': 'New', 'description': 'Steps', 'source_project_id': 'provenance'})
+
+    def test_feedback_failed_or_malformed_search_never_creates(self):
+        for status, response, expected in ((503, {'error': {'code': 'unavailable', 'message': 'offline'}}, 'unavailable'),
+                                           (404, {'error': {'code': 'not_found', 'message': 'route missing'}}, 'feedback_unavailable'),
+                                           (200, {}, 'invalid_response'),
+                                           (200, {'items': ['malformed candidate']}, 'invalid_response')):
+            self.handler = lambda m, p, b: (status, response) if p.startswith('/v1/feedback?') else None
+            self.calls.clear()
+            code, result, _ = self.invoke('feedback', 'create', '--title', 'New', '--description', 'Steps', '--search-query', 'symptom')
+            self.assertEqual((code, result['error']['code']), (1, expected))
+            self.assertFalse(any(c[0] == 'POST' for c in self.calls))
+
+    def test_feedback_candidates_require_explicit_distinct_reason(self):
+        candidate = dict(FEEDBACK, status='duplicate', duplicate_of='canonical')
+        def handler(method, path, body):
+            if path.startswith('/v1/feedback?'):
+                return 200, {'items': [candidate], 'next_after': 2}
+            if path == '/v1/feedback':
+                return 201, dict(FEEDBACK, **body)
+        self.handler = handler
+        args = ['feedback', 'create', '--title', 'New', '--description', 'Steps', '--search-query', 'symptom']
+        code, result, _ = self.invoke(*args)
+        self.assertEqual((code, result['error']['code']), (1, 'feedback_candidates'))
+        self.assertEqual(result['error']['details']['candidates'][0]['duplicate_of'], 'canonical')
+        self.assertIn('feedback comment', result['error']['message'])
+        self.assertIn('feedback vote', result['error']['message'])
+        self.assertFalse(any(c[0] == 'POST' for c in self.calls))
+        code, result, _ = self.invoke(*args, '--distinct-reason', 'Different version and root cause')
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.calls[-1][2]['description'], 'Steps\n\nDistinct from search candidates: Different version and root cause')
+        self.assertNotIn('distinct_reason', self.calls[-1][2])
+
+    def test_feedback_children_use_no_revision_and_preserve_duplicate_guidance(self):
+        vote = {'feedback_id': 'feedback', 'session_id': 'session', 'created_at': 'now'}
+        comment = {'id': 4, 'feedback_id': 'feedback', 'text': 'Evidence', 'author_session_id': 'session', 'created_at': 'now'}
+        def handler(method, path, body):
+            if path == '/v1/feedback/feedback/vote':
+                return 200, vote
+            if path == '/v1/feedback/feedback/comments':
+                return 201, comment
+            if path == '/v1/feedback/duplicate/vote':
+                return 409, {'error': {'code': 'invalid_state', 'message': 'Use canonical feedback',
+                                      'details': {'canonical_feedback_id': 'feedback'}}}
+        self.handler = handler
+        for args, expected in ((['vote', 'feedback'], vote), (['vote', 'feedback'], vote),
+                               (['comment', 'feedback', '--file', '-'], comment)):
+            self.calls.clear()
+            code, result, _ = self.invoke('feedback', *args, stdin='{"text":"Evidence"}')
+            self.assertEqual((code, result), (0, expected))
+            self.assertEqual(len(self.calls), 2)
+            self.assertNotIn('expected_revision', self.calls[-1][2])
+        code, result, _ = self.invoke('feedback', 'vote', 'duplicate')
+        self.assertEqual((code, result['error']['details']['canonical_feedback_id']), (1, 'feedback'))
+        for action in ('vote', 'comment'):
+            code, result, _ = self.invoke('feedback', action, 'feedback', '--file', '-',
+                                         stdin=json.dumps({'expected_revision': 3, **({'text': 'Evidence'} if action == 'comment' else {})}))
+            self.assertEqual((code, result['error']['code']), (1, 'invalid_request'))
+
+    def test_feedback_update_fetches_revision_once_and_never_retries_conflict(self):
+        def handler(method, path, body):
+            if path == '/v1/feedback/feedback':
+                return 200, FEEDBACK
+            if path == '/v1/feedback/feedback/update':
+                return 409, {'error': {'code': 'revision_conflict', 'message': 'changed', 'details': {'current_revision': 4}}}
+        self.handler = handler
+        code, result, _ = self.invoke('feedback', 'update', 'feedback', '--status', 'accepted', '--reason', 'Reproduced')
+        self.assertEqual((code, result['error']['code']), (1, 'revision_conflict'))
+        self.assertEqual([c[0] for c in self.calls], ['GET', 'GET', 'POST'])
+        self.assertEqual(self.calls[-1][2], {'reason': 'Reproduced', 'status': 'accepted', 'expected_revision': 3})
+        self.calls.clear()
+        self.invoke('feedback', 'update', 'feedback', '--file', '-',
+                    stdin='{"reason":"Reopen","status":"open","implementation_ref":null,"expected_revision":4}')
+        self.assertEqual([c[0] for c in self.calls], ['GET', 'POST'])
+        self.assertIsNone(self.calls[-1][2]['implementation_ref'])
+
+    def test_feedback_comment_and_event_paging_and_compact_rendering(self):
+        for action, limit in (('comments', 100), ('events', 500)):
+            self.calls.clear()
+            self.invoke('feedback', action, 'feedback', '--after', '5', '--limit', str(limit))
+            self.assertEqual(self.calls[-1][1], f'/v1/feedback/feedback/{action}?after=5&limit={limit}')
+        text = client.render({'items': [dict(FEEDBACK, status='duplicate', duplicate_of='canonical')], 'next_after': 2})
+        self.assertIn('canonical=canonical', text)
+        self.assertIn('support=2; comments=1', text)
+        self.assertIn('next_after: 2', text)
+        self.assertNotIn('Repro steps', text)
+        self.assertIn('Repro steps', client.render(FEEDBACK))
+
+    def test_feedback_lost_create_preserves_exact_distinctness_body_and_key(self):
+        saved = []
+        def handler(method, path, body):
+            if path.startswith('/v1/feedback?'):
+                return 200, {'items': [FEEDBACK], 'next_after': 1}
+            if method == 'POST':
+                request = (body, self.calls[-1][3]['Idempotency-Key'])
+                if not saved:
+                    saved.append(request)
+                    return None, None
+                self.assertEqual(request, saved[0])
+                return 201, dict(FEEDBACK, **body)
+        self.handler = handler
+        code, result, _ = self.invoke('feedback', 'create', '--title', 'New', '--description', 'Steps',
+                                     '--search-query', 'symptom', '--distinct-reason', 'Separate repro')
+        self.assertEqual(code, 1)
+        details = result['error']['details']
+        self.assertEqual(details['request']['path'], '/v1/feedback')
+        self.assertNotIn(self.settings['token'], json.dumps(details))
+        code, result, _ = self.invoke('feedback', 'create', '--file', '-', '--search-query', 'symptom',
+                                     '--distinct-reason', 'Separate repro', '--idempotency-key', details['idempotency_key'],
+                                     stdin=json.dumps(details['request']['body']))
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result['description'].count('Distinct from search candidates:'), 1)
+
+    def test_feedback_retry_replays_lost_create_without_search_or_body_changes(self):
+        state = {'saved': None, 'request': None, 'events': 0, 'searches': 0}
+        def handler(method, path, body):
+            if path.startswith('/v1/feedback?'):
+                state['searches'] += 1
+                return 200, {'items': [state['saved']] if state['saved'] else [], 'next_after': 1}
+            if method == 'POST' and path == '/v1/feedback':
+                request = (copy.deepcopy(body), self.calls[-1][3]['Idempotency-Key'],
+                           self.calls[-1][3]['X-Agent-Session'])
+                if state['saved'] is None:
+                    state['request'] = request
+                    state['saved'] = dict(FEEDBACK, **body)
+                    state['events'] += 1
+                    return None, None
+                if request != state['request']:
+                    return 409, {'error': {'code': 'idempotency_conflict', 'message': 'Changed body'}}
+                return 201, state['saved']
+        self.handler = handler
+        code, error, _ = self.invoke('feedback', 'create', '--search-query', 'timeout',
+                                     '--title', 'timeout', '--description', 'Repro steps')
+        self.assertEqual((code, error['error']['code']), (1, 'service_unavailable'))
+        details = error['error']['details']
+        body = details['request']['body']
+        self.assertEqual(body, {'title': 'timeout', 'description': 'Repro steps'})
+        # Merely providing an existing key never bypasses the new-report gate.
+        code, error, _ = self.invoke('feedback', 'create', '--search-query', 'timeout',
+                                     '--file', '-', '--idempotency-key', details['idempotency_key'], stdin=json.dumps(body))
+        self.assertEqual((code, error['error']['code']), (1, 'feedback_candidates'))
+        searches = state['searches']
+        self.calls.clear()
+        code, result, _ = self.invoke('feedback', 'create', '--retry', '--file', '-',
+                                     '--session-id', details['request']['session_id'],
+                                     '--idempotency-key', details['idempotency_key'], stdin=json.dumps(body))
+        self.assertEqual((code, result), (0, state['saved']))
+        self.assertEqual((state['events'], state['searches']), (1, searches))
+        self.assertEqual([(c[0], c[1]) for c in self.calls], [('GET', '/v1/sessions/me'), ('POST', '/v1/feedback')])
+        self.assertEqual(self.calls[-1][2], body)
+
+    def test_feedback_retry_rejects_missing_snapshot_key_and_overrides_before_network(self):
+        base = ['feedback', 'create', '--retry']
+        invalid = [[], ['--file', '-'], ['--idempotency-key', 'original']]
+        invalid += [['--file', '-', '--idempotency-key', 'original', *extra] for extra in (
+            ['--title', 'Changed'], ['--description', 'Changed'], ['--category', 'bug'],
+            ['--source-project-id', 'Changed'], ['--distinct-reason', 'Changed'],
+            ['--expected-revision', '1'], ['--search-query', 'Changed'])]
+        for args in invalid:
+            with self.subTest(args=args):
+                code, result, _ = self.invoke(*base, *args, stdin='{"title":"Original","description":"Steps"}')
+                self.assertEqual((code, result['error']['code']), (1, 'invalid_request'))
         self.assertEqual(self.calls, [])
 
     def test_session_flag_works_at_every_global_position(self):
