@@ -2,7 +2,7 @@
 
 Client updates are opt-in, per machine. Normal `agent-work` commands never fetch code or invoke the updater. The separate `agent-work-update` program selects only the latest **published, non-draft, non-prerelease** GitHub release from the fixed private repository `saikhamhein/agent-work` on github.com. It never follows `main`, a branch commit, an arbitrary download URL, or a remote installation script.
 
-This implementation has been exercised in temporary directories. No existing machine has been enrolled by this source change, no timer has been enabled, and no release has been published. Existing machines continue running their current installation until an operator enrolls each one.
+Release v0.2.0 is published. On 2026-12-03, sai-rog and sai-Latitude-5550 were enrolled, fetched the published release successfully and activated daily Linux user timers. Their existing configuration bytes and permissions were preserved. Other machines require one-time enrollment below. See [rollout evidence](status.md).
 
 ## Enroll once on each machine
 

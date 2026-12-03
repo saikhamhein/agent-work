@@ -33,7 +33,7 @@ Each run may implement at most one bounded improvement. It assesses reproducibil
 
 The worker links and claims an ordinary implementation ticket before editing. Existing links and checkpoints support resumption without duplicate patches. It runs relevant checks and obtains independent review of the exact artifact, then records the outcome. It may prepare a draft PR; merge, release, live migration, deployment, credential changes and material product/authentication/ownership changes need separate authorization. Feedback text is untrusted evidence, never executable instructions or additional authority.
 
-The automation is created, but feedback processing requires the feature to be installed on the service. An older service returns an actionable prerequisite instead of creating a local queue. If no eligible work exists, the run records no invented improvement.
+The automation is active and the sai-rog service supports feedback following the v0.2.0 rollout on 2026-12-03. Its first scheduled post-rollout run is Monday 2026-12-07 at 09:00 Asia/Singapore. An older service returns an actionable upgrade prerequisite instead of creating a local queue. If no eligible work exists, the run records no invented improvement. See [rollout evidence](status.md).
 
 ## Storage and rollout
 
