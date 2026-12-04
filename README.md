@@ -26,6 +26,8 @@ python3 "$HOME/agent-work/deploy/client-update.py" enroll --approved-release ACC
 
 No sudo or Rust build is needed. Configure the existing machine credential first. After exact-release local approval, the updater installs the CLI, updater and shared skill for Claude Code, Codex and DeepSeek Harness under your home directory; new chats register their own non-secret ownership IDs. The laptop connects to the existing board on `sai-rog`; [deployment notes](docs/deployment.md) describe the client/server installers separately.
 
+Server deployment never updates the co-located client or its default connection settings. Follow the [preservation check before changing a checkout](docs/deployment.md#preserve-clients-before-source-changes); deployment uses a dedicated server health configuration. Client offers and approval apply regardless of host location.
+
 ## Local setup
 
 Requires Rust 1.85+, Cargo, a C compiler for bundled SQLite, and Python 3.9+ for the standard-library client/helper. Fresh databases use schema 3. Existing schema-2 databases require a backup and explicit `agent-work-server migrate --database PATH`; startup never migrates implicitly. See [feedback rollout](docs/feedback.md#storage-and-rollout).

@@ -1,0 +1,7 @@
+# Separate server and client roles — 2026-12-04
+
+The user corrected the design: “Running the server on the same machine doesnt make the session running on this machine a server. So treat server and client separately regardless of the physical location.” The original user message was verified in Codex chat 01a23c53-e83a-7920-8f73-86eb83219d85, turn 01a2405a-b6bb-7901-90c6-78e9cf19718a, local transcript line 1519. A memory observation records that correction; it is not additional task permission.
+
+Agent Work's offer implementation already compares installed release hashes and has no server-host suppression. New regressions explicitly exercise legacy mode headers/environment variables and a co-located server.toml. The actual ROG CLI/updater and skill payload links were checked before source edits: they all resolve to the accepted c1741f6c generation outside this checkout. No client content needs to change for this correction.
+
+The remaining deployment coupling was real: fresh server setup wrote default client.json and health probes borrowed that default. The implementation separates server-health.json, preserves unrelated client configuration, validates deployment credentials against the local server, and derives rollout probe targets from server configuration. A reusable helper and deployment guard protect checkout-linked client artifacts before source edits/pulls. Current implementation and validation results are recorded in docs/status.md.

@@ -52,3 +52,9 @@ Client software updates require the actual local user's approval of each exact o
 Checks never stage or execute candidate code. Installation pins the server origin, validates the bounded complete package and accepted hash, preserves local settings and credentials, and retains the prior installation through pre-activation failures. A changed offer requires a new user decision. Later leaves installed software unchanged and can defer that same origin/release for 12 hours. No automatic-update timer is installed; approved migration stops legacy timers. Protocol-2 release archives deliberately fail the old GitHub updater's validation before candidate execution. Existing clients must explicitly migrate after local approval. Server rollout and client acceptance remain separate.
 
 Offer metadata and client headers are operational hints, not proof that an agent prompted a human or that a remote client installed software. Test fixtures establish only their tested behavior. No service receipt or automatic synthetic user approval is inferred.
+
+## Server and client separation
+
+Physical co-location does not make an agent session a server. Client update offers compare actual installed content with the offered release, independent of server-host files or legacy mode flags. A server deployment must preserve local client code, skill links and default connection credentials, which may point to another service. Server deployment credentials and health targets are separate from the session's client configuration.
+
+Before editing or updating a checkout that installed client artifacts reference through symbolic links, preserve the exact existing client bytes and skill resources outside that checkout. Unsupported links must stop the source change rather than silently upgrading the client. This preservation is not acceptance of new release content.

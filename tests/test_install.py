@@ -110,7 +110,7 @@ class InstallationInputs(unittest.TestCase):
         self.args = argparse.Namespace(expected_commit='a' * 40,
                                        binary_sha256=hashlib.sha256(b'test-release-binary').hexdigest(),
                                        listen_port=None, url='https://fresh-host.example:9876',
-                                       machines_file=self.machines, update=update)
+                                       machines_file=self.machines, update=update, server_health_config=None)
         self.mapping = {}
         self.dirty = False
         self.commands = []
@@ -119,8 +119,10 @@ class InstallationInputs(unittest.TestCase):
             self.create_database(self.layout['state'] / 'work.sqlite')
         if update:
             self.layout['config'].mkdir(parents=True)
-            (self.layout['config'] / 'server.toml').write_text('listen = "127.0.0.1:9875"\ndatabase = ' + json.dumps(str(self.layout['state'] / 'work.sqlite')) + '\n')
-            (self.layout['config'] / 'client.json').write_text(json.dumps({'url': self.args.url, 'machine': 'fresh-host', 'token': 'existing-private-token'}))
+            (self.layout['config'] / 'server.toml').write_text('listen = "127.0.0.1:9875"\ndatabase = ' + json.dumps(str(self.layout['state'] / 'work.sqlite')) + '\n[[tokens]]\nname = "host-a"\nmachine = "fresh-host"\nsha256 = "' + hashlib.sha256(b'existing-private-token').hexdigest() + '"\n')
+            (self.layout['config'] / 'server-health.json').write_text(json.dumps({'url': self.args.url, 'machine': 'fresh-host', 'token': 'existing-private-token'}))
+            (self.layout['config'] / 'server-health.json').chmod(0o600)
+            (self.layout['config'] / 'client.json').write_text(json.dumps({'url': 'https://unrelated.example', 'machine': 'other-client', 'token': 'unrelated-client-token'}))
             self.layout['binary'].parent.mkdir(parents=True)
             self.layout['binary'].write_bytes(b'old server')
             self.layout['unit'].parent.mkdir(parents=True)
@@ -193,9 +195,12 @@ class InstallationInputs(unittest.TestCase):
         self.layout['config'].mkdir(parents=True)
         original = self.layout['config'] / 'client.json'
         original.write_bytes(b'existing credential')
-        with self.environment(), self.assertRaisesRegex(ValueError, 'Existing installation path'):
-            INSTALLER.preflight(self.args)
-        self.assertEqual(original.read_bytes(), b'existing credential')
+        original.chmod(0o640)
+        before = (original.read_bytes(), original.stat().st_mode, original.stat().st_ino, self.layout['config'].stat().st_mode)
+        with self.environment(), patch.object(INSTALLER, 'wait_ready'), \
+                patch.object(INSTALLER, 'health', return_value=(401, None)), contextlib.redirect_stdout(io.StringIO()):
+            INSTALLER.install(self.args, INSTALLER.preflight(self.args))
+        self.assertEqual((original.read_bytes(), original.stat().st_mode, original.stat().st_ino, self.layout['config'].stat().st_mode), before)
 
     def test_reuses_exact_mapping_and_preserves_other_service(self):
         self.setup_installation()
@@ -223,16 +228,17 @@ class InstallationInputs(unittest.TestCase):
     def test_update_preserves_credentials_and_database(self):
         self.setup_installation(update=True)
         client = self.home / '.local/bin/agent-work'
-        client.write_bytes(b'existing locally accepted client')
+        accepted_client = (ROOT / 'client/agent_work.py').read_bytes()
+        client.write_bytes(accepted_client)
         database = self.layout['state'] / 'work.sqlite'
-        originals = {path: path.read_bytes() for path in [database, self.layout['config'] / 'server.toml', self.layout['config'] / 'client.json']}
+        originals = {path: path.read_bytes() for path in [database, self.layout['config'] / 'server.toml', self.layout['config'] / 'client.json', self.layout['config'] / 'server-health.json']}
         with self.environment(), patch.object(INSTALLER, 'wait_ready'), \
                 patch.object(INSTALLER, 'health', return_value=(401, None)), contextlib.redirect_stdout(io.StringIO()):
             prepared = INSTALLER.preflight(self.args)
             INSTALLER.install(self.args, prepared)
         self.assertEqual({path: path.read_bytes() for path in originals}, originals)
         self.assertEqual(self.layout['binary'].read_bytes(), b'test-release-binary')
-        self.assertEqual(client.read_bytes(), b'existing locally accepted client')
+        self.assertEqual(client.read_bytes(), accepted_client)
         self.assertTrue(any(command[:3] == ['systemctl', '--user', 'restart'] for command in self.commands))
         self.assertFalse(any('sudo' in command or 'useradd' in command for command in self.commands))
 
@@ -259,7 +265,8 @@ class InstallationInputs(unittest.TestCase):
                 patch.object(INSTALLER, 'health', return_value=(401, None)), contextlib.redirect_stdout(io.StringIO()):
             prepared = INSTALLER.preflight(self.args)
             INSTALLER.install(self.args, prepared)
-        client_path = self.layout['config'] / 'client.json'
+        self.assertFalse((self.layout['config'] / 'client.json').exists())
+        client_path = self.layout['config'] / 'server-health.json'
         client = json.loads(client_path.read_text())
         self.assertEqual(client['machine'], 'fresh-host')
         self.assertNotIn('session_id', client)
@@ -285,6 +292,77 @@ class InstallationInputs(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(path)) as database, database:
             database.execute("INSERT INTO feedback VALUES ('preserve this feedback')")
         self.assertNotEqual(INSTALLER.HELPERS.fingerprint(path)['feedback'], updated['feedback'])
+
+
+    def test_fresh_install_preserves_unrelated_default_client_symlink(self):
+        self.setup_installation()
+        self.layout['config'].mkdir(parents=True, mode=0o750)
+        target = self.root / 'other-server-client.json'
+        target.write_bytes(b'other service credential, not parsed by server installer')
+        target.chmod(0o600)
+        client = self.layout['config'] / 'client.json'
+        client.symlink_to(target)
+        before = (client.readlink(), client.lstat().st_ino, target.read_bytes(), target.stat().st_mode)
+        with self.environment(), patch.object(INSTALLER, 'wait_ready'), \
+                patch.object(INSTALLER, 'health', return_value=(401, None)), contextlib.redirect_stdout(io.StringIO()):
+            INSTALLER.install(self.args, INSTALLER.preflight(self.args))
+        self.assertEqual((client.readlink(), client.lstat().st_ino, target.read_bytes(), target.stat().st_mode), before)
+
+    def test_missing_dedicated_health_config_never_falls_back_to_default_client(self):
+        self.setup_installation(update=True)
+        (self.layout['config'] / 'server-health.json').unlink()
+        with self.environment(), self.assertRaisesRegex(ValueError, 'Dedicated server health'):
+            INSTALLER.preflight(self.args)
+        self.assertFalse(any('restart' in command for command in self.commands))
+
+    def test_default_client_and_alias_cannot_be_selected_for_server_health(self):
+        self.setup_installation(update=True)
+        client = self.layout['config'] / 'client.json'
+        alias = self.root / 'credential-alias.json'
+        alias.symlink_to(client)
+        for path in (client, alias):
+            self.args.server_health_config = path
+            with self.subTest(path=path), self.environment(), self.assertRaisesRegex(ValueError, 'default client.json'):
+                INSTALLER.preflight(self.args)
+
+    def test_health_token_is_checked_against_local_server_before_probing(self):
+        self.setup_installation(update=True)
+        credential = self.layout['config'] / 'server-health.json'
+        credential.write_text(json.dumps({'url': self.args.url, 'machine': 'fresh-host', 'token': 'WRONG-SECRET-SENTINEL'}))
+        with self.environment(), patch.object(INSTALLER, 'health') as probe:
+            with self.assertRaises(ValueError) as rejected:
+                INSTALLER.preflight(self.args)
+            self.assertNotIn('WRONG-SECRET-SENTINEL', str(rejected.exception))
+            probe.assert_not_called()
+
+    def test_explicit_provisioned_health_config_preserved_and_used(self):
+        self.setup_installation(update=True)
+        original = self.layout['config'] / 'server-health.json'
+        selected = self.root / 'provisioned-local-machine.json'
+        original.rename(selected)
+        self.args.server_health_config = selected
+        before = selected.read_bytes(), selected.stat().st_mode
+        with self.environment(), patch.object(INSTALLER, 'wait_ready') as ready, \
+                patch.object(INSTALLER, 'health', return_value=(401, None)), contextlib.redirect_stdout(io.StringIO()):
+            INSTALLER.install(self.args, INSTALLER.preflight(self.args))
+        self.assertEqual((selected.read_bytes(), selected.stat().st_mode), before)
+        self.assertTrue(ready.call_args_list)
+        self.assertTrue(all(call.args[1] == 'existing-private-token' for call in ready.call_args_list))
+        self.assertFalse(original.exists())
+
+
+    def test_linked_client_refuses_server_preflight_before_mutation(self):
+        self.setup_installation()
+        payload = self.source / 'client.py'
+        payload.write_text('existing client bytes')
+        client = self.home / '.local/bin/agent-work'
+        client.parent.mkdir(parents=True)
+        client.symlink_to(payload)
+        with self.environment(), self.assertRaises(ValueError):
+            INSTALLER.preflight(self.args)
+        self.assertEqual(client.readlink(), payload)
+        self.assertFalse(self.layout['config'].exists())
+        self.assertFalse(self.commands)
 
     def test_root_is_rejected_even_for_check_only(self):
         self.setup_installation()

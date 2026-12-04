@@ -1619,3 +1619,41 @@ async fn offer_reminder_headers_are_bound_to_the_current_release() {
     );
     assert_eq!(value["deferred"], false);
 }
+
+#[tokio::test]
+async fn server_mode_headers_never_exempt_client_release_consent() {
+    let f = Fixture::new().await;
+    let current = client_release::bundle().unwrap()["release"]
+        .as_str()
+        .unwrap();
+    let outdated = "0".repeat(64);
+    for installed in [outdated.as_str(), current] {
+        for path in ["/v1/health", "/v1/client-release/offer", "/v1/summary"] {
+            let value = ok(
+                update_get(
+                    &f.app,
+                    path,
+                    &[
+                        ("authorization", "Bearer alice"),
+                        ("x-agent-session", "alice"),
+                        ("x-agent-work-update-mode", "server"),
+                        ("x-agent-work-server-host", "true"),
+                        ("x-agent-memory-update-mode", "server"),
+                        ("x-agent-work-client-release", installed),
+                    ],
+                    "",
+                )
+                .await,
+                200,
+            );
+            let offer = if path.ends_with("/offer") {
+                &value
+            } else {
+                &value["client_update"]
+            };
+            assert_eq!(offer["release"], current);
+            assert_eq!(offer["available"], installed != current);
+            assert_eq!(offer["approval_required"], true);
+        }
+    }
+}

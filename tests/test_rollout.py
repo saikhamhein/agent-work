@@ -51,12 +51,13 @@ class RolloutTests(unittest.TestCase):
         config = ('listen = "127.0.0.1:8790"\ndatabase = ' + json.dumps(str(self.database)) +
                   '\n[[tokens]]\nname = "qa"\nmachine = "qa"\nsha256 = "' + ROLLOUT.digest(b'test-token') + '"\n')
         (self.layout['config'] / 'server.toml').write_text(config)
-        (self.layout['config'] / 'client.json').write_text(json.dumps({'url': 'http://127.0.0.1:8790', 'machine': 'qa', 'token': 'test-token'}))
+        (self.layout['config'] / 'server-health.json').write_text(json.dumps({'url': 'https://server.example', 'machine': 'qa', 'token': 'test-token'}))
+        (self.layout['config'] / 'client.json').write_text(json.dumps({'url': 'https://unrelated.example', 'machine': 'unrelated', 'token': 'unrelated-client-token'}))
         for path in self.layout['config'].iterdir():
             path.chmod(0o600)
         self.args = argparse.Namespace(expected_commit='a' * 40,
                                        binary_sha256=ROLLOUT.digest(SERVER.read_bytes()),
-                                       session_id='session', check_only=False)
+                                       session_id='session', check_only=False, server_health_config=None)
         self.commands = []
         self.requests = []
         self.active = 'active'
@@ -69,6 +70,7 @@ class RolloutTests(unittest.TestCase):
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.object(ROLLOUT, 'SOURCE', self.source))
+        self.stack.enter_context(patch.object(ROLLOUT, 'HOME', self.root / 'home'))
         self.stack.enter_context(patch.object(ROLLOUT, 'LAYOUT', self.layout))
         self.stack.enter_context(patch.object(ROLLOUT, 'run', side_effect=self.fake_run))
         self.stack.enter_context(patch.object(ROLLOUT, 'request', side_effect=self.request))
@@ -106,6 +108,9 @@ class RolloutTests(unittest.TestCase):
 
     def request(self, address, route, token=None, session=None):
         self.requests.append((address, route, bool(token), session))
+        self.assertEqual(address, 'http://127.0.0.1:8790')
+        if token:
+            self.assertEqual(token, 'test-token')
         if route == '/v1/health':
             return (200, {'status': 'ok', 'api_version': 1,
                           'client_update': {'protocol': 2, 'approval_required': True}}) if token else (401, None)
@@ -133,8 +138,11 @@ class RolloutTests(unittest.TestCase):
 
     def test_rollout_preserves_rows_configs_unit_and_private_backup(self):
         before = ROLLOUT.database_state(self.database)
+        client = self.layout['config'] / 'client.json'
+        original_client = client.read_bytes(), client.stat().st_mode, client.stat().st_ino
         prepared = ROLLOUT.preflight(self.args)
         report = ROLLOUT.rollout(self.args, prepared)
+        self.assertEqual((client.read_bytes(), client.stat().st_mode, client.stat().st_ino), original_client)
         version, after = ROLLOUT.database_state(self.database)
         self.assertEqual(version, 3)
         self.assertTrue(all(after[key] == value for key, value in before[1].items()))
@@ -213,6 +221,53 @@ class RolloutTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Configured database differs'):
             ROLLOUT.preflight(self.args)
         self.assertFalse(any('stop' in command for command in self.commands))
+
+
+    def test_missing_health_config_does_not_use_default_client(self):
+        (self.layout['config'] / 'server-health.json').unlink()
+        with self.assertRaisesRegex(RuntimeError, 'Dedicated server health'):
+            ROLLOUT.preflight(self.args)
+        self.assertEqual(self.requests, [])
+        self.assertFalse(any('stop' in command for command in self.commands))
+
+    def test_explicit_health_config_and_unrelated_client_link_are_preserved(self):
+        selected = self.root / 'provisioned-server-credential.json'
+        (self.layout['config'] / 'server-health.json').rename(selected)
+        self.args.server_health_config = selected
+        client = self.layout['config'] / 'client.json'
+        target = self.root / 'unrelated-client.json'
+        client.rename(target)
+        client.symlink_to(target)
+        before = client.readlink(), client.lstat().st_ino, target.read_bytes(), target.stat().st_mode
+        prepared = ROLLOUT.preflight(self.args)
+        report = ROLLOUT.rollout(self.args, prepared)
+        self.assertEqual((client.readlink(), client.lstat().st_ino, target.read_bytes(), target.stat().st_mode), before)
+        self.assertEqual((Path(report['backup']) / 'server-health.json').read_bytes(), selected.read_bytes())
+        self.assertFalse((Path(report['backup']) / 'client.json').exists())
+
+    def test_wrong_health_machine_or_token_is_refused_before_any_probe(self):
+        path = self.layout['config'] / 'server-health.json'
+        original = json.loads(path.read_text())
+        for field, value in [('machine', 'other'), ('token', 'WRONG-SECRET-SENTINEL')]:
+            path.write_text(json.dumps({**original, field: value}))
+            with self.subTest(field=field), self.assertRaises(ValueError) as rejected:
+                ROLLOUT.preflight(self.args)
+            self.assertNotIn('WRONG-SECRET-SENTINEL', str(rejected.exception))
+        self.assertEqual(self.requests, [])
+
+
+    def test_new_checkout_link_after_preflight_refuses_before_backup_or_stop(self):
+        prepared = ROLLOUT.preflight(self.args)
+        payload = self.source / 'client.py'
+        payload.write_text('existing client bytes')
+        client = self.root / 'home/.local/bin/agent-work'
+        client.parent.mkdir(parents=True)
+        client.symlink_to(payload)
+        with self.assertRaises(ValueError):
+            ROLLOUT.rollout(self.args, prepared)
+        self.assertFalse(any('stop' in command for command in self.commands))
+        self.assertFalse(list(self.layout['state'].glob('rollout-*')))
+        self.assertEqual(client.readlink(), payload)
 
     def test_schema_three_existing_feedback_is_preserved(self):
         self.real_run([SERVER, 'migrate', '--database', self.database])
