@@ -5,12 +5,13 @@ Agent Work runs as a systemd **user service**, like agent-memory. The tracked in
 ## Client laptop
 
 ```sh
-python3 deploy/install-client.py
-# After pulling a reviewed update:
-python3 deploy/install-client.py --update
+python3 deploy/client-update.py check
+# Ask the local user Update now or Later for the exact offered hash.
+# Only after acceptance:
+python3 deploy/client-update.py enroll --approved-release ACCEPTED_HASH
 ```
 
-Python 3.9+ is sufficient on Linux/macOS. The installer copies the standalone CLI to `~/.local/bin/agent-work`, installs one shared skill under `~/.local/share/agent-work/skill/agent-work`, and links it into `.agents/skills` for Codex/DeepSeek and `.claude/skills` for Claude Code. Add `~/.local/bin` to PATH if necessary. `--check-only` checks without writing. Updates preserve the machine config and refuse unrelated skill links.
+Python 3.9+ is sufficient on Linux/macOS. Configure the machine credential before checking. Approved enrollment installs the complete CLI/updater/shared-skill generation and preserves machine settings. Existing unattended clients require approved migration, which stops their old scheduler. Subsequent releases also require local approval. Check commands fetch metadata only. Add `~/.local/bin` to PATH if necessary. See [client updates](client-updates.md).
 
 Configure the connection once per machine: privately transfer that machine's credential into mode-0600 `~/.config/agent-work/client.json`, inside a mode-0700 directory. Every chat uses this same config and registers/selects its own non-secret ownership ID. No new credential or server restart is needed for a new chat. Follow [agent setup](agent-workflow.md).
 
@@ -99,6 +100,6 @@ Keep matching binaries/configs with protected backups. To restore, stop the user
 
 ## Feedback schema upgrade and client propagation
 
-The 2026-12-03 feedback source uses schema 3. Existing deployments must not be assumed upgraded from a source checkout alone. Stop the service, take and verify a consistent backup, run the new binary's explicit `migrate --database ABSOLUTE_PATH`, run `check`, then start and smoke-test core board and feedback operations. Keep the old binary and matching pre-upgrade database backup for recovery; an old binary cannot open schema 3. Automatic client updates never migrate server data.
+The 2026-12-03 feedback source uses schema 3. Existing deployments must not be assumed upgraded from a source checkout alone. Stop the service, take and verify a consistent backup, run the new binary's explicit `migrate --database ABSOLUTE_PATH`, run `check`, then start and smoke-test core board and feedback operations. Keep the old binary and matching pre-upgrade database backup for recovery; an old binary cannot open schema 3. Client updates never migrate server data.
 
-See [feedback rollout](feedback.md#storage-and-rollout) and [client release updates](client-updates.md). Published stable releases are the selected distribution channel. Each machine needs one-time updater enrollment and existing access to the private release repository. Client code and shared agent instructions move together; credentials remain machine-local. A tested local patch, approved draft PR and published release are different delivery stages.
+See [feedback rollout](feedback.md#storage-and-rollout) and [client release updates](client-updates.md). The reviewed server release embeds the client offer. Each machine needs local-user approval of the exact content hash before enrollment or a subsequent update. CLI, updater and shared agent instructions move together; credentials remain machine-local. Server installation never activates client software. A tested local patch, approved draft PR and published release are different delivery stages.

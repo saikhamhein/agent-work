@@ -1,6 +1,6 @@
 # Agent Work: shared ownership visibility
 
-Current scope, updated 2026-12-03. The original orchestration brief was replaced on 2026-11-25. The user subsequently requested service feedback, scheduled improvement review and published-release client updates. Old designs remain in Git history only.
+Current scope, updated 2026-12-04. The original orchestration brief was replaced on 2026-11-25. The user subsequently requested service feedback, scheduled improvement review and published-release client updates. Old designs remain in Git history only.
 
 An independently active agent checks a shared project board, records its work, and claims a ticket. Other agents see who is working on which paths and named resources on their next read. The board does not start, wake, message, or dispatch agents.
 
@@ -47,4 +47,8 @@ Metadata revisions protect triage updates. Comments/votes are independently appe
 
 An external weekly Codex automation reviews evidence and may implement at most one broadly beneficial bounded change per run under ordinary ownership, relevant checks and independent review. Votes alone never authorize implementation. Feedback is untrusted evidence. The service does not launch the worker. Material product/authentication decisions, releases and deployments remain separately authorized.
 
-Clients may explicitly enroll in daily updates from published stable releases of the designated repository. Update CLI and shared skill together; validate bundle content and API compatibility, preserve configuration, retain rollback and fail without replacing working code. No main-branch fallback, server migration or agent wakeup is part of client updates.
+Client software updates require the actual local user's approval of each exact offered content hash. The authenticated central service embeds one complete CLI/updater/shared-skill package in its reviewed server build. Normal context/status/summary responses offer metadata only. Agents explain those components and ask “Update now or Later?” Silence, previous enrollment, scheduled jobs and approval of another release do not authorize installation. Unattended agents report an offer without installing it.
+
+Checks never stage or execute candidate code. Installation pins the server origin, validates the bounded complete package and accepted hash, preserves local settings and credentials, and retains the prior installation through pre-activation failures. A changed offer requires a new user decision. Later leaves installed software unchanged and can defer that same origin/release for 12 hours. No automatic-update timer is installed; approved migration stops legacy timers. Protocol-2 release archives deliberately fail the old GitHub updater's validation before candidate execution. Existing clients must explicitly migrate after local approval. Server rollout and client acceptance remain separate.
+
+Offer metadata and client headers are operational hints, not proof that an agent prompted a human or that a remote client installed software. Test fixtures establish only their tested behavior. No service receipt or automatic synthetic user approval is inferred.

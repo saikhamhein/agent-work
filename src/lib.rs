@@ -1,6 +1,7 @@
 //! Authoritative coordination service. No local queue or Git operations.
 mod api;
 mod auth;
+mod client_release;
 mod config;
 mod feedback;
 mod model;

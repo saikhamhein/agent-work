@@ -1,19 +1,91 @@
 #!/usr/bin/env python3
 """Lightweight, standard-library client for the Agent Work v1 service."""
 import argparse
+import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 
 CONFIG = Path.home() / '.config/agent-work/client.json'
+CLIENT_SOURCE = Path(__file__).resolve()
+UPDATE_FILES = frozenset(('agent_work.py', 'client-update.py', 'SKILL.md'))
+RELEASE_DIGEST = re.compile(r'[0-9a-f]{64}\Z')
+
+
+def update_state_json(path, limit=4096):
+    """Read bounded local metadata without loading updater or candidate code."""
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
+        raise ValueError('Invalid local update metadata')
+    with path.open('rb') as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError('Local update metadata exceeds limit')
+    return json.loads(data)
+
+
+def client_update_headers(origin, home=None, source=None, now=None):
+    """Best-effort notices only; local update state never authorizes installation."""
+    root = (home or Path.home()) / '.local/share/agent-work/client-bundles'
+    source = source or CLIENT_SOURCE
+    now = time.time() if now is None else now
+    headers = {}
+    try:
+        if root.is_symlink() or (root / 'versions').is_symlink():
+            raise ValueError('Invalid managed release root')
+        enrollment = update_state_json(root / 'enrollment.json')
+        if (type(enrollment.get('protocol')) is not int or enrollment['protocol'] != 2 or
+                enrollment.get('origin') != origin):
+            raise ValueError('Different update origin or protocol')
+        directory = source.parent
+        release = directory.name
+        if (not RELEASE_DIGEST.fullmatch(release) or directory.parent != root / 'versions' or
+                directory.is_symlink() or source.name != 'agent_work.py'):
+            raise ValueError('Not a managed client generation')
+        manifest = update_state_json(directory / 'manifest.json')
+        if (set(manifest) != {'protocol', 'release', 'files'} or
+                type(manifest['protocol']) is not int or manifest['protocol'] != 2 or
+                manifest['release'] != release or not isinstance(manifest['files'], dict) or
+                set(manifest['files']) != UPDATE_FILES or
+                {p.name for p in directory.iterdir()} != UPDATE_FILES | {'manifest.json'}):
+            raise ValueError('Invalid installed release marker')
+        canonical, total = '', 0
+        for name in sorted(UPDATE_FILES):
+            expected = manifest['files'][name]
+            path = directory / name
+            if (not isinstance(expected, str) or not RELEASE_DIGEST.fullmatch(expected) or
+                    path.is_symlink() or not path.is_file() or path.stat().st_size > 2 * 1024 * 1024):
+                raise ValueError('Invalid installed file')
+            with path.open('rb') as handle:
+                data = handle.read(2 * 1024 * 1024 + 1)
+            total += len(data)
+            if total > 2 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != expected:
+                raise ValueError('Installed file hash mismatch')
+            canonical += name + '\0' + expected + '\n'
+        if hashlib.sha256(canonical.encode()).hexdigest() != release:
+            raise ValueError('Installed release identity mismatch')
+        headers['X-Agent-Work-Client-Release'] = release
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass  # Broken or legacy metadata must not hide an update offer or block board work.
+    try:
+        deferred = update_state_json(root / 'deferred.json')
+        if (deferred['origin'] == origin and isinstance(deferred['release'], str) and
+                RELEASE_DIGEST.fullmatch(deferred['release']) and type(deferred['until']) is int and
+                now < deferred['until'] <= now + 12 * 60 * 60):
+            headers['X-Agent-Work-Deferred-Release'] = deferred['release']
+            headers['X-Agent-Work-Defer-Until'] = str(deferred['until'])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return headers
 
 
 class WorkError(Exception):
@@ -83,6 +155,7 @@ class API:
 
     def call(self, method, path, body=None, key=None):
         headers = {'Authorization': 'Bearer ' + self.token, 'Accept': 'application/json'}
+        headers.update(client_update_headers(self.url))
         if path != '/health':
             self.require_session()
         if self.session_id is not None:
@@ -574,7 +647,30 @@ def has_blocker(text):
     return any(not char.isspace() or '\x1c' <= char <= '\x1f' for char in text or '')
 
 
+def client_update_notice(value):
+    offer = value.get('client_update')
+    if (not isinstance(offer, dict) or type(offer.get('protocol')) is not int or
+            offer['protocol'] != 2 or offer.get('approval_required') is not True or
+            offer.get('available') is not True or offer.get('deferred') is not False or
+            not isinstance(offer.get('release'), str) or not RELEASE_DIGEST.fullmatch(offer['release']) or
+            offer.get('components') != ['client', 'updater', 'skill']):
+        return ''
+    return (f"Client software update available: {offer['release']}\n"
+            'This release updates the Agent Work CLI, updater and shared skill; Agent Work installs no hook.\n'
+            'Ask the local user: Update now or Later? Wait for their answer. Silence, previous enrollment, '
+            'a scheduled job or approval for another release is not approval.\n'
+            'After approval, install only this exact hash using the user-approved update instructions. '
+            'A changed offer requires a new choice. Later leaves software unchanged and may defer this '
+            'release reminder for 12 hours. Unattended agents must report the offer without installing it.')
+
+
 def render(value, status_filter=None):
+    text = render_body(value, status_filter)
+    notice = client_update_notice(value)
+    return text + '\n\n' + notice if notice else text
+
+
+def render_body(value, status_filter=None):
     if 'totals' in value and 'projects' in value and 'owners' in value:
         def counts(row):
             return ', '.join(f'{name}={row[name]}' for name in

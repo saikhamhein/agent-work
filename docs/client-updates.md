@@ -1,77 +1,68 @@
-# Published client release updates
+# User-approved client releases
 
-Client updates are opt-in, per machine. Normal `agent-work` commands never fetch code or invoke the updater. The separate `agent-work-update` program selects only the latest **published, non-draft, non-prerelease** GitHub release from the fixed private repository `saikhamhein/agent-work` on github.com. It never follows `main`, a branch commit, an arbitrary download URL, or a remote installation script.
+The central service offers one complete Agent Work client package from its reviewed server build. It contains the CLI, updater and shared agent skill. There is no Agent Work client hook. Agents explain these components and the exact release hash, then ask their local user **Update now or Later?** Installation waits for that answer. Silence, previous enrollment, scheduled tasks and approval of another release are not consent.
 
-Release v0.2.0 is published. On 2026-12-03, sai-rog and sai-Latitude-5550 were enrolled, fetched the published release successfully and activated daily Linux user timers. Their existing configuration bytes and permissions were preserved. Other machines require one-time enrollment below. See [rollout evidence](status.md).
+This replaces v0.2.0's daily automatic installation. Publishing or deploying software makes an offer available; it does not authorize installation on a client. Unattended agents report the offer and leave installed software unchanged. See [current rollout state](status.md).
 
-## Enroll once on each machine
+## Check and choose
 
-Requirements: Linux or macOS, Python 3.9+, and the GitHub CLI (`gh`) with existing access to the private repository under the same ordinary user. The updater uses that existing authentication; it creates no token file. Configure authentication separately using your normal GitHub workflow. A scheduler must be able to access that authentication without an interactive prompt.
+Normal `context`, `status` and `summary` responses include offer metadata. The updated text CLI renders a fixed notice; JSON output retains the metadata. These reads never fetch or execute candidate code. Old text clients may ignore the new fields: a server response alone does not prove that an agent displayed a prompt.
 
-From a reviewed checkout, as the ordinary user:
-
-```sh
-python3 deploy/install-client.py --update --enable-auto-update --check-only
-python3 deploy/install-client.py --update --enable-auto-update
-```
-
-`--update` is required to convert an existing direct installation. Fresh installs can omit it. Preflight refuses foreign symlinks, incomplete direct installations and conflicting scheduler files. Existing skill discovery links at `~/.agents/skills/agent-work` and `~/.claude/skills/agent-work` keep their target. Conversion retains the old CLI and skill as a local bundle and restores original files if enrollment raises an error. A durable enrollment journal permits recovery after a forced process exit: rerun the same enrollment command. Recovery first verifies that every destination still matches its recorded original or intended state; it refuses intervening edits instead of overwriting them. Check-only reports interrupted enrollment without recovering or writing files.
-
-The installer enables a daily systemd **user** timer on Linux, or a launchd user job with a 24-hour interval on macOS. The user service/session must be available; this does not enable systemd lingering or install a system daemon. Scheduler activation failure is reported separately after files are enrolled. Re-enrollment refreshes updater/scheduler files while retaining the selected client bundle. The updater program itself changes only through explicit enrollment from a reviewed checkout.
-
-For a nondefault existing machine config, append `--auto-update-config /absolute/path/client.json` to enrollment. Scheduled jobs use that path; shell environment variables from an interactive session are not assumed. A manually invoked updater honors `--config PATH`, then `AGENT_WORK_CONFIG`, then `~/.config/agent-work/client.json`.
-
-Machine config bytes and permissions, credentials, session IDs and session files are never rewritten. Neither enrollment nor client updates migrate or update the server.
-
-## Check, update, recover
+With an existing mode-0600 machine config and a reviewed current checkout:
 
 ```sh
-agent-work-update --check-only
-agent-work-update
-agent-work-update --rollback
+python3 deploy/client-update.py check
 ```
 
-Check-only downloads and validates an eligible bundle and checks service compatibility, but does not activate or retain a candidate version. It can create a lock file and temporary download files, which are cleaned up afterward. It does not execute normal CLI commands or register a session.
+For an already migrated client, use `agent-work-update check`. `check`, `run`, no arguments and `--check-only` fetch only small authenticated metadata. They do not stage or execute candidate code. They can fail explicitly when local state or service access cannot be verified.
 
-Before activation, an existing configured service must return authenticated `GET /v1/health` with `status: ok` and an integer `api_version` within the manifest range. HTTP redirects are refused and plaintext HTTP is restricted to loopback. Missing `gh`, missing repository access, network/service failures, malformed bundles, and incompatible APIs leave the installed version active. A missing machine config, including a missing explicitly selected custom config, defers activation until the intended service can be verified. Configure the machine separately before updating.
-
-The CLI and shared skill live together under `~/.local/share/agent-work/client-bundles/versions/VERSION`. Both entry points follow one atomically replaced `current` symlink. `previous` records the prior bundle. Old versions remain on disk; there is no automatic garbage collection. A process already using the old CLI can finish while later invocations see the new bundle. Two separate reads spanning the activation boundary can naturally see different versions.
-
-`--rollback` atomically selects the retained previous bundle without fetching a release or contacting the server. It also records a release hold: subsequent daily checks skip the rejected version and every older version, until a strictly newer published release appears. This prevents the next timer run from immediately undoing the rollback. Automatic updates also refuse semantic version downgrades. Initial `local-HASH` enrollment bundles have no release version ordering; the first eligible published release replaces them.
-
-For Linux diagnostics and scheduler recovery:
+Explain the exact hash and ask Update now or Later. Only after the actual local user chooses Update now:
 
 ```sh
-systemctl --user status agent-work-client-update.timer
-journalctl --user -u agent-work-client-update.service
-systemctl --user daemon-reload
-systemctl --user enable --now agent-work-client-update.timer
+# First installation or migration from v0.2.0:
+python3 deploy/client-update.py enroll --approved-release ACCEPTED_HASH
+# Subsequent updates:
+agent-work-update apply --approved-release ACCEPTED_HASH
 ```
 
-For macOS diagnostics/recovery, inspect `~/Library/LaunchAgents/com.agent-work.client-update.plist`; load it with `launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/com.agent-work.client-update.plist"` if it is not loaded. Re-enrollment of an already loaded macOS job may require `launchctl bootout gui/$(id -u)/com.agent-work.client-update` followed by that bootstrap command.
+`ACCEPTED_HASH` is the complete 64-character content hash accepted by the user. Do not substitute the latest hash automatically. The updater checks the metadata offer and complete package against that identity; if they differ, stop and ask about the new offer. The flag binds the operation to accepted content; it cannot independently prove human consent or override host permissions.
 
-To disable scheduling without removing the current installation, use `systemctl --user disable --now agent-work-client-update.timer` on Linux or `launchctl bootout gui/$(id -u)/com.agent-work.client-update` on macOS. A manual `agent-work-update` still works.
+The installer wrapper also requires consent: `python3 deploy/install-client.py --approved-release ACCEPTED_HASH`. Legacy `--update` and `--enable-auto-update` flags grant no approval and create no scheduler. There is no local-source fallback around the consent gate.
 
-## Build and publish later
+For a custom config, pass `--config /absolute/path/client.json` consistently. `AGENT_WORK_CONFIG` is supported by the updater. Enrollment pins the config path and service origin; neither is silently changed. Credentials, machine configuration, local project instructions and session IDs are preserved.
 
-The operator must run the repository's checks and review the exact release content before publishing. Publication is the authorization boundary for enrolled machines. Build a local deterministic asset from the checked checkout:
+If the user chooses Later:
 
 ```sh
-python3 deploy/build-client-release.py --version v1.2.3 --output-dir /tmp/agent-work-release
+agent-work-update later --release OFFERED_HASH
 ```
 
-The version must be a stable three-component semantic version, optionally prefixed with `v`; prerelease/build suffixes and leading zeroes are refused. The asset is `agent-work-client-v1.2.3.zip`. It contains exactly `agent_work.py`, `SKILL.md`, and `manifest.json`. The manifest records format 1, the exact release tag, supported server API range `1..1`, and each payload file's SHA-256. ZIP ordering, timestamps and permissions are deterministic; the builder refuses to overwrite an output file.
+This leaves installed software unchanged and defers the same origin/release reminder for 12 hours. A different release is a new offer. The deferral survives a failed service check; its expiry never grants installation permission. Old clients can respect Later in their current conversation until they migrate.
 
-After checks and release review, an authorized operator can create a draft and upload the asset, review it, then publish it. These commands are documentation only; this implementation does not execute them:
+## Trust, validation and activation
+
+Python 3.9+ on Linux or macOS is required. The existing Agent Work machine bearer credential authenticates the service. GitHub authentication is no longer needed by client update commands. Enrollment accepts HTTPS or literal loopback HTTP (`127.0.0.1`/`::1`), rejects redirects and proxies, and pins the origin. TLS authenticates the source; content hashes identify bytes and detect changes, but are not independent signatures.
+
+`GET /v1/client-release` serves protocol 2 with exactly `agent_work.py`, `client-update.py` and `SKILL.md`. Response size is capped at 2 MiB. Each UTF-8 file has a SHA-256; the release hash binds sorted filenames and their hashes. Unexpected files, inconsistent hashes and unsupported formats are rejected. See the [API contract](api-contract.md#client-software-offers-protocol-2).
+
+Only after accepted-content validation does the updater stage a complete generation, compile Python syntax and run the candidate CLI/updater with `--help`. All three components follow one `current` symlink under `~/.local/share/agent-work/client-bundles`; the updater itself is part of the managed generation. Existing versions are retained. Managed paths and retained generation contents are checked; local modifications are refused rather than overwritten.
+
+Migration uses a transition journal to recover recognized partial changes; intervening edits stop recovery. Pre-activation download, validation and smoke failures retain the active installation. Recovery and enrollment are mutating operations and require the accepted release; check-only never performs recovery. Use `agent-work-update status` for installed content, enrollment and transition state. Its `last_result` is the last committed activation receipt, not a log of every failed attempt; failed checks do not write state. Retained generations are recovery evidence, not permission to reactivate an old unattended updater. Rollback to a legacy updater is not an automatic recovery path.
+
+## Legacy clients and schedulers
+
+The v0.2.0 updater only understands GitHub bundle format 1. New release archives use format 2 and include the updater; the frozen deployed updater must reject these before staging/executing candidate code. An old timer can continue checking and failing until the local user accepts migration. No old updater can bootstrap itself into consent without that local decision.
+
+Approved migration stops the existing Linux `agent-work-client-update.timer` and service, or the macOS `com.agent-work.client-update` launchd job. Failure to stop it prevents activation. On macOS, the recognized legacy plist is backed up and removed after successful unload, preventing login reload. An already-unloaded job or interruption between unload and removal requires host inspection; the updater does not guess whether an error means the job is absent. The new implementation never creates a replacement timer. Normal user sessions discover offers through board reads. Already loaded skill instructions may remain in an agent's context until reloaded or a new session starts.
+
+## Release and evidence
+
+Build, review and publish a stable server release through the project's normal release process. The server embeds the three exact client files at compile time, so rebuild after any of them changes. Server deployment publishes the offer; client activation remains a separate local decision. Server installers and rollout helpers never activate clients.
+
+A deterministic GitHub archive is available for release provenance and legacy rejection testing:
 
 ```sh
-gh release create v1.2.3 /tmp/agent-work-release/agent-work-client-v1.2.3.zip \
-  --repo github.com/saikhamhein/agent-work --draft --verify-tag --title v1.2.3 --notes-file RELEASE_NOTES.md
-gh release edit v1.2.3 --repo github.com/saikhamhein/agent-work --draft=false --latest
+python3 deploy/build-client-release.py --version v0.3.0 --output-dir /tmp/agent-work-release
 ```
 
-Create and verify the intended tag separately before the draft command. Never replace the contents of an existing release version. The updater refuses a locally retained version whose manifest differs from a newly downloaded candidate.
-
-The implementation uses [`gh release view`](https://cli.github.com/manual/gh_release_view) with explicit repository and JSON fields, then [`gh release download`](https://cli.github.com/manual/gh_release_download) with the exact tag and named asset. GitHub's latest-release selection is checked again for published/stable flags. The release asset size declared in metadata and the downloaded archive size are capped at 4 MiB, with 2 MiB per extracted file; unknown/duplicate archive paths, directories, symlinks, encryption, traversal and hash mismatches are rejected. Only after those checks does the candidate run locally with `--help` under Python, with output suppressed. No bundle-supplied installer or optional script runs.
-
-GitHub repository/release authorization is the trust root. Manifest hashes check consistency; they are **not independent signatures**. Protect publisher access accordingly. Current validation supports API 1 only; changing the updater protocol/API range requires reviewed updater enrollment work. Tests cover generated macOS configuration, but actual launchd enrollment has not been exercised on this Linux host.
+Never replace an existing release's contents. The format-2 archive does not authorize a client to install itself. Source tests, offer rendering and synthetic acceptance fixtures do not establish remote adoption or that a real agent asked a real user. No delivery/prompt acknowledgement telemetry is claimed. Record actual machine checks separately in the current handoff.

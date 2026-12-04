@@ -1,4 +1,16 @@
-# Current handoff — 2026-12-03
+# Current handoff — 2026-12-04
+
+## v0.3.0 consent release prepared
+
+The latest user requirement supersedes daily automatic client installation. The central service embeds a complete CLI/updater/shared-skill package. Agents must ask the actual local user **Update now or Later** for its exact hash. Earlier enrollment and rollout approval do not authorize this client migration. See [client policy](client-updates.md) and [scope journal](../journal/2026-12-04-client-update-consent.md).
+
+Reviewed client content hash: `c1741f6cdaaeecbc3ed7d8bbb7e76046bb76fb048355475734bb29c19b10855c`. The new server remains schema 3. Server installers never activate clients. Format-2 archives deliberately fail the exact deployed v0.2.0 updater before candidate execution; accepted migration stops its scheduler and switches all three managed components together. Checks fetch metadata only.
+
+Validation passed 51 Rust tests, 46 CLI tests and 96 Python acceptance tests, formatting and strict Clippy. Four real-server synthetic consent workflows verified source/package identity, metadata-only checks, rejected approval, exact-package activation and Later behavior. They are not real-user prompting or remote-adoption evidence. The [fresh independent second review](client-consent-review-2026-12-04.md) found and verified fixes for a concurrent enrollment origin-pin race, macOS scheduler persistence and changed recovery-parent handling. No blockers remain in its reviewed source; actual macOS execution remains unverified. An already-unloaded macOS legacy job requires host inspection rather than guessing from errors.
+
+Publication and service rollout are pending execution. Both actual clients remain at v0.2.0 until their local users accept the new exact release. Their old text CLI may ignore additive offer metadata, so initial migration needs the reviewed bootstrap updater; a metadata response alone cannot prove a prompt was shown. No remote client adoption is claimed.
+
+# Historical rollout handoff — 2026-12-03
 
 ## v0.2.0 rollout completed
 

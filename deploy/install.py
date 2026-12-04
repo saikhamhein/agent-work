@@ -29,7 +29,6 @@ def load_module(name, path):
     return module
 
 PROVISION = load_module('provision_local', SOURCE / 'scripts/provision-local.py')
-CLIENT = load_module('install_client', SOURCE / 'deploy/install-client.py')
 HELPERS = load_module('deployment_helpers', SOURCE / 'deploy/_helpers.py')
 run = HELPERS.run
 LAYOUT = {
@@ -111,7 +110,6 @@ def preflight(args):
     mapped = mapping_matches(before, hostname, https_port, backend)
     require(str(https_port) not in before.get('TCP', {}) or mapped, 'HTTPS port already has a different Tailscale mapping')
     require(f'{hostname}:{https_port}' not in before.get('Web', {}) or mapped, 'HTTPS endpoint already has a different Tailscale mapping')
-    CLIENT.install_client(USER_DIRECTORY, check_only=True, update=True)
     return {'machines': machines, 'address': address.rstrip('/'), 'listen_port': listen_port,
             'https_port': https_port, 'before': before, 'mapped': mapped, 'backend': backend}
 
@@ -136,7 +134,9 @@ def health(address, token=None):
 def wait_ready(address, token):
     for attempt in range(20):
         try:
-            if health(address, token) == (200, {'status': 'ok', 'api_version': 1}):
+            code, body = health(address, token)
+            if (code == 200 and isinstance(body, dict) and body.get('status') == 'ok'
+                    and type(body.get('api_version')) is int and body['api_version'] == 1):
                 return
         except (OSError, urllib.error.URLError):
             pass
@@ -165,7 +165,6 @@ def install(args, prepared):
                                    ('server.toml', (bundle / 'server.toml').read_bytes()),
                                    ('machines.json', (bundle / 'machines.json').read_bytes())):
                 HELPERS.replace(LAYOUT['config'] / name, contents, 0o600)
-    CLIENT.install_client(USER_DIRECTORY, update=True)
     HELPERS.replace(LAYOUT['binary'], (SOURCE / 'target/release/agent-work-server').read_bytes(), 0o755)
     HELPERS.replace(LAYOUT['unit'], (SOURCE / 'deploy/agent-work.service').read_bytes(), 0o644)
     database = LAYOUT['state'] / 'work.sqlite'
@@ -208,7 +207,7 @@ def main():
     parser.add_argument('--listen-port', type=int, help='Fresh-install backend port, default 8790')
     parser.add_argument('--expected-commit', required=True)
     parser.add_argument('--binary-sha256', required=True)
-    parser.add_argument('--update', action='store_true', help='Update the server, CLI and skill while preserving credentials and database')
+    parser.add_argument('--update', action='store_true', help='Update the server while preserving credentials, database and installed clients')
     parser.add_argument('--check-only', action='store_true', help='Validate prerequisites without changing installation files or services')
     args = parser.parse_args()
     prepared = preflight(args)

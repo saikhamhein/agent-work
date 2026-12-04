@@ -107,7 +107,8 @@ class RolloutTests(unittest.TestCase):
     def request(self, address, route, token=None, session=None):
         self.requests.append((address, route, bool(token), session))
         if route == '/v1/health':
-            return (200, {'status': 'ok', 'api_version': 1}) if token else (401, None)
+            return (200, {'status': 'ok', 'api_version': 1,
+                          'client_update': {'protocol': 2, 'approval_required': True}}) if token else (401, None)
         if route == '/v1/sessions/me':
             return 200, {'id': 'session', 'machine': 'qa'}
         if route == '/v1/feedback?limit=1':
