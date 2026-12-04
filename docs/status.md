@@ -1,10 +1,21 @@
 # Current handoff — 2026-12-04
 
-## v0.3.1 server/client separation prepared
+## v0.3.1 server/client separation released
 
 Server installation and rollout now use a dedicated, locally validated health credential and never borrow the session's default client configuration. Checkout preservation guards protect installed CLI/updater/skill artifacts before source changes. Unknown launchers or unsafe link layouts fail closed. Same-host clients remain subject to exact-release user approval; legacy server-mode flags do not suppress offers.
 
-The [independent review](server-client-separation-review-2026-12-04.md) found two preservation defects, both fixed and independently rechecked. Its final reviewed hashes match the release candidate. No client payload changed: the accepted canonical release remains `c1741f6cdaaeecbc3ed7d8bbb7e76046bb76fb048355475734bb29c19b10855c`. ROG already selects a detached accepted bundle; no preservation mutation or client migration was needed. Validation passed 52 Rust tests, 46 CLI tests and 124 Python acceptance tests, formatting and strict Clippy. Four additional consent workflows passed against the optimized v0.3.1 server; these are synthetic tests, not remote adoption evidence. A separate mode-0600 server-health.json was provisioned from the existing validated local-server machine credential; default client credentials were not used or changed. Actual server rollout awaits PR CI and merge.
+The [independent review](server-client-separation-review-2026-12-04.md) found two preservation defects, both fixed and independently rechecked. Its final reviewed hashes match the release candidate. No client payload changed: the accepted canonical release remains `c1741f6cdaaeecbc3ed7d8bbb7e76046bb76fb048355475734bb29c19b10855c`. ROG already selects a detached accepted bundle; no preservation mutation or client migration was needed. Validation passed 52 Rust tests, 46 CLI tests and 124 Python acceptance tests, formatting and strict Clippy. Four additional consent workflows passed against the optimized v0.3.1 server; these are synthetic tests, not remote adoption evidence. A separate mode-0600 server-health.json was provisioned from the existing validated local-server machine credential; default client credentials were not used or changed. [PR #5](https://github.com/saikhamhein/agent-work/pull/5) merged as `963ef83b897e25ab051df75ae157ab6bddc9e378`, with the same tree as reviewed `6607d1cfcb711a01cfe19f036179885956c48a7d`. PR CI `47309940811` and merged-main CI `47310291588` both passed. [v0.3.1](https://github.com/saikhamhein/agent-work/releases/tag/v0.3.1) was published December 4, Singapore time; all four uploaded assets were downloaded and verified byte-for-byte before publication.
+
+The sai-rog service runs the released binary. Schema stayed 3, legacy records were preserved, authenticated health and feedback reads passed and missing-token requests returned 401. SQLite integrity and foreign-key checks passed. Private recovery backup: `/home/sai/.local/share/agent-work/rollout-20261204T095043Z-_wcw7xry`; never restore an old snapshot over accepted writes.
+
+Post-rollout verification confirmed unchanged hashes, modes, inodes and resolved paths for the default client credential, server configuration, dedicated health credential, server unit, CLI, updater and both provider skill payloads. No client installation occurred. The installed updater reports release c1741f6c current; its old timer remains disabled/inactive. Live API checks with legacy server-mode headers offered approval to a synthetic stale hash and no update to the actual current hash. These checks prove response behavior, not real user prompting or remote adoption. The office client still requires its own local user's exact-release acceptance.
+
+| v0.3.1 artifact | SHA-256 |
+| --- | --- |
+| Linux x86_64 server | `5763de9ce0bb1cc04cd8a4718c76f4859451e667939d62e141fe7338b857dc77` |
+| Client archive | `46ab0f8a859d0055babb9b27bbfdcc44d82d174f4bee86ef6c29ff6bf7180712` |
+
+The archive tag changed, while its canonical client content remains c1741f6c. No new local acceptance is inferred or required for an unchanged installed package.
 
 # Previous consent rollout — 2026-12-04
 
