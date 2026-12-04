@@ -33,6 +33,9 @@ SERVICE = 'agent-work.service'
 spec = importlib.util.spec_from_file_location('rollout_helpers', SOURCE / 'deploy/_helpers.py')
 HELPERS = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(HELPERS)
+spec = importlib.util.spec_from_file_location('server_health', Path(__file__).with_name('server-health.py'))
+HEALTH = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(HEALTH)
 
 
 def require(condition, message):
@@ -146,7 +149,15 @@ def stop():
     require(service_state() == 'inactive', 'Service has not stopped; refusing offline database changes')
 
 
+def assert_clients_detached():
+    preserve_spec = importlib.util.spec_from_file_location('client_preservation', Path(__file__).with_name('client-preservation.py'))
+    preserve = importlib.util.module_from_spec(preserve_spec)
+    preserve_spec.loader.exec_module(preserve)
+    preserve.assert_detached(HOME, SOURCE)
+
+
 def preflight(args):
+    assert_clients_detached()
     require(sys.platform.startswith('linux') and os.geteuid() != 0, 'Run on Linux as the ordinary service user')
     require(re.fullmatch('[0-9a-f]{40}', args.expected_commit), 'Expected commit must be a full lowercase Git SHA')
     require(re.fullmatch('[0-9a-f]{64}', args.binary_sha256), 'Binary SHA256 must be 64 lowercase hex digits')
@@ -163,22 +174,22 @@ def preflight(args):
     for directory in (LAYOUT['state'], LAYOUT['config'], LAYOUT['binary'].parent):
         require(directory.is_dir() and not directory.is_symlink() and os.access(directory, os.W_OK),
                 f'Unsafe or unwritable installation directory: {directory}')
+    health_path = HEALTH.config_path(LAYOUT['config'], getattr(args, 'server_health_config', None))
+    require(health_path.is_file() and not health_path.is_symlink(), HEALTH.MISSING)
     protected = {path: file_state(path) for path in
-                 (LAYOUT['config'] / 'server.toml', LAYOUT['config'] / 'client.json', LAYOUT['unit'])}
+                 (LAYOUT['config'] / 'server.toml', health_path, LAYOUT['unit'])}
     old_binary = file_state(LAYOUT['binary'])
     require(old_binary[1] & 0o111, 'Installed binary is not executable')
     database_mode = file_state(database)[1]
-    for name in ('server.toml', 'client.json'):
-        require(protected[LAYOUT['config'] / name][1] == 0o600, 'Configuration files must be mode 0600')
+    for path in (LAYOUT['config'] / 'server.toml', health_path):
+        require(protected[path][1] == 0o600, 'Configuration files must be mode 0600')
     text = protected[LAYOUT['config'] / 'server.toml'][0].decode()
     listen = re.findall(r'^listen\s*=\s*"127\.0\.0\.1:(\d+)"\s*$', text, re.MULTILINE)
     stored_database = re.findall(r'^database\s*=\s*(".*")\s*$', text, re.MULTILINE)
     require(len(listen) == 1 and 1024 <= int(listen[0]) <= 65535, 'Server must use an ordinary IPv4 loopback port')
     require(len(stored_database) == 1 and Path(json.loads(stored_database[0])) == database,
             'Configured database differs from the documented installation path')
-    client = json.loads(protected[LAYOUT['config'] / 'client.json'][0])
-    require(isinstance(client.get('token'), str) and client['token'] and isinstance(client.get('machine'), str),
-            'Existing machine credentials are invalid')
+    health_config = HEALTH.load(health_path, text)
     require(service_state() == 'active', 'Installed user service must be active')
     fragment = run(['systemctl', '--user', 'show', '--property=FragmentPath', '--value', SERVICE])
     require(fragment == str(LAYOUT['unit']), 'Service unit differs from the documented installation path')
@@ -192,8 +203,8 @@ def preflight(args):
             'Insufficient free space for protected backup and recovery')
     prepared = {'binary': binary, 'new_bytes': new_bytes, 'old_binary': old_binary,
                 'database': database, 'database_mode': database_mode, 'protected': protected,
-                'backend': 'http://127.0.0.1:' + listen[0], 'token': client['token'],
-                'machine': client['machine'], 'session': args.session_id, 'schema_before': version}
+                'backend': 'http://127.0.0.1:' + listen[0], 'token': health_config['token'],
+                'health_path': health_path, 'machine': health_config['machine'], 'session': args.session_id, 'schema_before': version}
     probe(prepared)
     # Rehearse against a consistent copy while the installed service remains online.
     with tempfile.TemporaryDirectory(prefix='agent-work-migration-check-') as temporary:
@@ -211,12 +222,13 @@ class RecoveryRequired(RuntimeError):
 
 
 def rollout(args, prepared):
+    assert_clients_detached()
     timestamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     backup = Path(tempfile.mkdtemp(prefix='rollout-' + timestamp + '-', dir=LAYOUT['state']))
     backup.chmod(0o700)
     for name, state in [('agent-work-server', prepared['old_binary']),
                         ('server.toml', prepared['protected'][LAYOUT['config'] / 'server.toml']),
-                        ('client.json', prepared['protected'][LAYOUT['config'] / 'client.json'])]:
+                        ('server-health.json', prepared['protected'][prepared['health_path']])]:
         HELPERS.replace(backup / name, state[0], 0o600)
     staged = backup / 'new-server'
     HELPERS.replace(staged, prepared['new_bytes'], 0o700)
@@ -289,6 +301,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--expected-commit', required=True)
     parser.add_argument('--binary-sha256', required=True)
+    parser.add_argument('--server-health-config', type=Path, help='Existing dedicated server credential; defaults to server-health.json, never client.json')
     parser.add_argument('--session-id', required=True, help='Existing session registered to the local machine credential')
     parser.add_argument('--check-only', action='store_true', help='Check and rehearse on a temporary database copy only')
     args = parser.parse_args()

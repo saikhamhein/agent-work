@@ -1,5 +1,13 @@
 # Current handoff — 2026-12-04
 
+## v0.3.1 server/client separation prepared
+
+Server installation and rollout now use a dedicated, locally validated health credential and never borrow the session's default client configuration. Checkout preservation guards protect installed CLI/updater/skill artifacts before source changes. Unknown launchers or unsafe link layouts fail closed. Same-host clients remain subject to exact-release user approval; legacy server-mode flags do not suppress offers.
+
+The [independent review](server-client-separation-review-2026-12-04.md) found two preservation defects, both fixed and independently rechecked. Its final reviewed hashes match the release candidate. No client payload changed: the accepted canonical release remains `c1741f6cdaaeecbc3ed7d8bbb7e76046bb76fb048355475734bb29c19b10855c`. ROG already selects a detached accepted bundle; no preservation mutation or client migration was needed. Validation passed 52 Rust tests, 46 CLI tests and 124 Python acceptance tests, formatting and strict Clippy. Four additional consent workflows passed against the optimized v0.3.1 server; these are synthetic tests, not remote adoption evidence. A separate mode-0600 server-health.json was provisioned from the existing validated local-server machine credential; default client credentials were not used or changed. Actual server rollout awaits PR CI and merge.
+
+# Previous consent rollout — 2026-12-04
+
 ## v0.3.0 released; ROG migrated with local consent
 
 The latest user requirement supersedes daily automatic client installation. The central service embeds a complete CLI/updater/shared-skill package. Agents must ask the actual local user **Update now or Later** for its exact hash. Earlier enrollment and rollout approval do not authorize this client migration. See [client policy](client-updates.md) and [scope journal](../journal/2026-12-04-client-update-consent.md).

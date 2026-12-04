@@ -2,6 +2,8 @@
 
 The central service offers one complete Agent Work client package from its reviewed server build. It contains the CLI, updater and shared agent skill. There is no Agent Work client hook. Agents explain these components and the exact release hash, then ask their local user **Update now or Later?** Installation waits for that answer. Silence, previous enrollment, scheduled tasks and approval of another release are not consent.
 
+Server and client are separate roles even on the same machine. A local `server.toml` or legacy server-mode flag never suppresses a client offer or grants installation permission. Server deployment uses separate health credentials and preserves the session's default client connection, including when it targets a different server. Before changing a checkout, use the [client preservation workflow](deployment.md#preserve-clients-before-source-changes) if installed artifacts are linked into it.
+
 This replaces v0.2.0's daily automatic installation. Publishing or deploying software makes an offer available; it does not authorize installation on a client. Unattended agents report the offer and leave installed software unchanged. See [current rollout state](status.md).
 
 ## Check and choose

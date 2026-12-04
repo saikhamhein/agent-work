@@ -30,6 +30,7 @@ def load_module(name, path):
 
 PROVISION = load_module('provision_local', SOURCE / 'scripts/provision-local.py')
 HELPERS = load_module('deployment_helpers', SOURCE / 'deploy/_helpers.py')
+HEALTH = load_module('server_health', SOURCE / 'deploy/server-health.py')
 run = HELPERS.run
 LAYOUT = {
     'binary': USER_DIRECTORY / '.local/bin/agent-work-server',
@@ -51,6 +52,8 @@ def mapping_matches(configuration, hostname, port, backend):
 
 
 def preflight(args):
+    preserve = load_module('client_preservation', Path(__file__).with_name('client-preservation.py'))
+    preserve.assert_detached(USER_DIRECTORY, SOURCE)
     require(sys.platform.startswith('linux'), 'Linux with systemd is required')
     require(os.geteuid() != 0, 'Run as your ordinary user without sudo')
     require(re.fullmatch(r'[0-9a-f]{40}', args.expected_commit), 'expected commit must be a full Git SHA')
@@ -64,15 +67,17 @@ def preflight(args):
     require(hashlib.sha256(binary.read_bytes()).hexdigest() == args.binary_sha256, 'Release binary SHA256 differs')
     database = LAYOUT['state'] / 'work.sqlite'
     machines = None
+    health_path = HEALTH.config_path(LAYOUT['config'], getattr(args, 'server_health_config', None))
+    health_config = None
     if args.update:
         require(args.machines_file is None, '--update reuses existing machine credentials; omit --machines-file')
         for path in (LAYOUT['binary'], LAYOUT['unit'], LAYOUT['config'] / 'server.toml',
-                     LAYOUT['config'] / 'client.json', database):
+                     database):
             require(path.is_file() and not path.is_symlink(), f'Missing or unsafe existing installation file: {path}')
-        client = json.loads((LAYOUT['config'] / 'client.json').read_text())
-        address = client['url']
-        require(args.url is None or args.url.rstrip('/') == address.rstrip('/'), '--update preserves the existing URL')
         text = (LAYOUT['config'] / 'server.toml').read_text()
+        health_config = HEALTH.load(health_path, text)
+        address = health_config['url']
+        require(args.url is None or args.url.rstrip('/') == address.rstrip('/'), '--update preserves the dedicated server health URL')
         listen = re.search(r'^listen\s*=\s*"127\.0\.0\.1:(\d+)"\s*$', text, re.MULTILINE)
         require(listen, 'Existing server listen address must be loopback IPv4')
         listen_port = int(listen.group(1))
@@ -84,12 +89,16 @@ def preflight(args):
         run([binary, 'check', '--config', LAYOUT['config'] / 'server.toml'])
     else:
         require(args.machines_file is not None and args.url is not None, 'Fresh installs require --machines-file and --url')
+        require(getattr(args, 'server_health_config', None) is None, 'Fresh installation creates server-health.json; omit --server-health-config')
         address = args.url
         listen_port = args.listen_port if args.listen_port is not None else 8790
         require(1024 <= listen_port <= 65535, 'listen port must be between 1024 and 65535')
         machines = PROVISION.load_machines(args.machines_file)
         require(any(item['machine'] == socket.gethostname() for item in machines), 'machines file must include this server hostname')
-        for path in (LAYOUT['binary'], LAYOUT['config'], LAYOUT['unit']):
+        require(not LAYOUT['config'].is_symlink() and (not LAYOUT['config'].exists() or LAYOUT['config'].is_dir()),
+                'Server configuration parent must be an ordinary directory')
+        for path in (LAYOUT['binary'], LAYOUT['unit'], LAYOUT['config'] / 'server.toml',
+                     health_path, LAYOUT['config'] / 'machines', LAYOUT['config'] / 'machines.json'):
             require(not path.exists() and not path.is_symlink(), f'Existing installation path: {path}; use --update for an installed user service')
         require(not database.exists() and not database.is_symlink(), 'Existing database; use --update for an installed user service')
         require(run(['systemctl', '--user', 'show', '--property=LoadState', '--value', 'agent-work.service']) == 'not-found',
@@ -111,7 +120,8 @@ def preflight(args):
     require(str(https_port) not in before.get('TCP', {}) or mapped, 'HTTPS port already has a different Tailscale mapping')
     require(f'{hostname}:{https_port}' not in before.get('Web', {}) or mapped, 'HTTPS endpoint already has a different Tailscale mapping')
     return {'machines': machines, 'address': address.rstrip('/'), 'listen_port': listen_port,
-            'https_port': https_port, 'before': before, 'mapped': mapped, 'backend': backend}
+            'https_port': https_port, 'before': before, 'mapped': mapped, 'backend': backend,
+            'health_path': health_path, 'health_config': health_config}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -145,13 +155,14 @@ def wait_ready(address, token):
 
 
 def install(args, prepared):
+    preserve = load_module('client_preservation', Path(__file__).with_name('client-preservation.py'))
+    preserve.assert_detached(USER_DIRECTORY, SOURCE)
     os.umask(0o077)
     for path, mode in ((LAYOUT['binary'].parent, 0o755), (LAYOUT['state'], 0o700),
                        (LAYOUT['unit'].parent, 0o755)):
         path.mkdir(parents=True, exist_ok=True, mode=mode)
     if not args.update:
-        LAYOUT['config'].mkdir(parents=True, mode=0o700)
-        LAYOUT['config'].chmod(0o700)
+        LAYOUT['config'].mkdir(parents=True, mode=0o700, exist_ok=True)
         (LAYOUT['config'] / 'machines').mkdir(mode=0o700)
         with tempfile.TemporaryDirectory(prefix='agent-work-install-') as temporary:
             bundle = Path(temporary) / 'bundle'
@@ -161,7 +172,7 @@ def install(args, prepared):
                 HELPERS.replace(LAYOUT['config'] / 'machines' / item['client_file'],
                                 (bundle / item['client_file']).read_bytes(), 0o600)
             local = next(item for item in manifest if item['machine'] == socket.gethostname())
-            for name, contents in (('client.json', (bundle / local['client_file']).read_bytes()),
+            for name, contents in (('server-health.json', (bundle / local['client_file']).read_bytes()),
                                    ('server.toml', (bundle / 'server.toml').read_bytes()),
                                    ('machines.json', (bundle / 'machines.json').read_bytes())):
                 HELPERS.replace(LAYOUT['config'] / name, contents, 0o600)
@@ -178,7 +189,8 @@ def install(args, prepared):
     run(['systemctl', '--user', 'enable', '--now', 'agent-work.service'])
     if args.update:
         run(['systemctl', '--user', 'restart', 'agent-work.service'])
-    token = json.loads((LAYOUT['config'] / 'client.json').read_text())['token']
+    health_config = HEALTH.load(prepared['health_path'], (LAYOUT['config'] / 'server.toml').read_text())
+    token = health_config['token']
     wait_ready(prepared['backend'], token)
     require(health(prepared['backend'])[0] == 401, 'Unauthenticated backend request was not rejected')
     if not prepared['mapped']:
@@ -195,7 +207,7 @@ def install(args, prepared):
     report = {'host': socket.gethostname(), 'commit': args.expected_commit, 'binary_sha256': args.binary_sha256,
               'url': prepared['address'], 'service': 'agent-work.service', 'service_scope': 'user',
               'authenticated_https': True, 'unauthenticated_status': 401, 'restart_checked': True,
-              'existing_tailscale_mappings_preserved': True, 'machine_config': str(LAYOUT['config'] / 'client.json')}
+              'existing_tailscale_mappings_preserved': True, 'server_health_config': str(prepared['health_path'])}
     HELPERS.replace(LAYOUT['state'] / 'deployment.json', (json.dumps(report, indent=2) + '\n').encode(), 0o600)
     print(json.dumps(report, indent=2))
 
@@ -205,6 +217,7 @@ def main():
     parser.add_argument('--machines-file', type=Path, help='Fresh-install machine specifications, without generated tokens')
     parser.add_argument('--url', help='Fresh-install https://NODE.TAILNET.ts.net:PORT URL')
     parser.add_argument('--listen-port', type=int, help='Fresh-install backend port, default 8790')
+    parser.add_argument('--server-health-config', type=Path, help='Existing dedicated server credential; defaults to server-health.json, never client.json')
     parser.add_argument('--expected-commit', required=True)
     parser.add_argument('--binary-sha256', required=True)
     parser.add_argument('--update', action='store_true', help='Update the server while preserving credentials, database and installed clients')

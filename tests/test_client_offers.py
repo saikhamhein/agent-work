@@ -102,6 +102,21 @@ class ClientOffers(unittest.TestCase):
         (self.root / 'deferred.json').write_text('{invalid')
         self.assertEqual(self.headers(source), {})
 
+    def test_colocated_server_and_legacy_mode_flags_do_not_hide_client_updates(self):
+        server = self.home / '.config/agent-work/server.toml'
+        server.parent.mkdir(parents=True)
+        server.write_text('listen = "127.0.0.1:8790"\n')
+        source, release = self.generation()
+        with mock.patch.dict('os.environ', {'AGENT_WORK_UPDATE_MODE': 'server',
+                                          'AGENT_WORK_SERVER_HOST': 'true',
+                                          'AGENT_MEMORY_UPDATE_MODE': 'server'}):
+            self.assertEqual(self.headers(source), {'X-Agent-Work-Client-Release': release})
+            (source.parent / 'SKILL.md').write_text('locally changed actual skill')
+            self.assertEqual(self.headers(source), {})
+            text = client.render(dict(self.context, client_update=self.offer))
+            self.assertIn('Update now or Later?', text)
+            self.assertIn('a' * 64, text)
+
     def test_generation_marker_requires_manifest_and_original_origin(self):
         source, _ = self.generation()
         self.assertEqual(self.headers(source, 'https://other.example'), {})
