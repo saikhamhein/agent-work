@@ -71,6 +71,8 @@ fn supported(method: &str, path: &str) -> bool {
         (
             "GET",
             ["v1", "health"]
+                | ["v1", "client-release"]
+                | ["v1", "client-release", "offer"]
                 | ["v1", "summary"]
                 | ["v1", "feedback"]
                 | ["v1", "feedback", _]
@@ -121,7 +123,22 @@ async fn run(app: App, request: Request) -> crate::Result<(u16, Value)> {
     if !supported(&method, &path) {
         return Err(Error::not_found());
     }
-    let session_id = if method == "GET" && path == "/v1/health" {
+    let release_read = method == "GET"
+        && matches!(
+            path.as_str(),
+            "/v1/client-release" | "/v1/client-release/offer"
+        );
+    let notice_read = method == "GET"
+        && (matches!(path.as_str(), "/v1/health" | "/v1/summary")
+            || matches!(
+                path.trim_start_matches('/')
+                    .split('/')
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+                ["v1", "projects", _, "context" | "status"]
+            ));
+    let headers = (release_read || notice_read).then(|| request.headers().clone());
+    let session_id = if method == "GET" && (path == "/v1/health" || release_read) {
         String::new()
     } else {
         let values = request.headers().get_all("x-agent-session");
@@ -166,6 +183,24 @@ async fn run(app: App, request: Request) -> crate::Result<(u16, Value)> {
     let bytes = to_bytes(request.into_body(), 1024 * 1024)
         .await
         .map_err(|_| Error::invalid("Request body is too large or unreadable"))?;
+    if release_read {
+        if !query.is_empty() || !bytes.is_empty() {
+            return Err(Error::invalid(
+                "Client release reads do not accept query parameters or a body",
+            ));
+        }
+        return Ok((
+            200,
+            if path == "/v1/client-release" {
+                crate::client_release::bundle()?.clone()
+            } else {
+                crate::client_release::offer(
+                    headers.as_ref().unwrap(),
+                    chrono::Utc::now().timestamp(),
+                )?
+            },
+        ));
+    }
     let body = if method == "POST" {
         serde_json::from_slice(&bytes).map_err(|_| Error::invalid("Malformed JSON body"))?
     } else {
@@ -175,10 +210,17 @@ async fn run(app: App, request: Request) -> crate::Result<(u16, Value)> {
         .permits
         .try_acquire_owned()
         .map_err(|_| Error::new(500, "internal_error", "Service busy; retry later"))?;
-    tokio::task::spawn_blocking(move || {
+    let (status, mut response) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         app.store.request(actor, method, path, query, body, key)
     })
     .await
-    .map_err(|_| Error::internal())?
+    .map_err(|_| Error::internal())??;
+    if notice_read {
+        response["client_update"] = crate::client_release::offer(
+            headers.as_ref().unwrap(),
+            chrono::Utc::now().timestamp(),
+        )?;
+    }
+    Ok((status, response))
 }

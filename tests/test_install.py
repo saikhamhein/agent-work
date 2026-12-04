@@ -20,6 +20,16 @@ PROVISION = INSTALLER.PROVISION
 
 
 class InstallationInputs(unittest.TestCase):
+    def test_health_probe_accepts_additive_offer_but_rejects_invalid_api(self):
+        offer = {'protocol': 2, 'approval_required': True}
+        with patch.object(INSTALLER, 'health', return_value=(200, {'status': 'ok', 'api_version': 1, 'client_update': offer})):
+            INSTALLER.wait_ready('http://127.0.0.1:1', 'test-only')
+        for value in (True, '1', 2):
+            with self.subTest(value=value), patch.object(INSTALLER, 'time'), \
+                    patch.object(INSTALLER, 'health', return_value=(200, {'status': 'ok', 'api_version': value})), \
+                    self.assertRaises(RuntimeError):
+                INSTALLER.wait_ready('http://127.0.0.1:1', 'test-only')
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix='agent-work-install-test-')
         self.addCleanup(temporary.cleanup)
@@ -212,6 +222,8 @@ class InstallationInputs(unittest.TestCase):
 
     def test_update_preserves_credentials_and_database(self):
         self.setup_installation(update=True)
+        client = self.home / '.local/bin/agent-work'
+        client.write_bytes(b'existing locally accepted client')
         database = self.layout['state'] / 'work.sqlite'
         originals = {path: path.read_bytes() for path in [database, self.layout['config'] / 'server.toml', self.layout['config'] / 'client.json']}
         with self.environment(), patch.object(INSTALLER, 'wait_ready'), \
@@ -220,7 +232,7 @@ class InstallationInputs(unittest.TestCase):
             INSTALLER.install(self.args, prepared)
         self.assertEqual({path: path.read_bytes() for path in originals}, originals)
         self.assertEqual(self.layout['binary'].read_bytes(), b'test-release-binary')
-        self.assertTrue((self.home / '.local/bin/agent-work').is_file())
+        self.assertEqual(client.read_bytes(), b'existing locally accepted client')
         self.assertTrue(any(command[:3] == ['systemctl', '--user', 'restart'] for command in self.commands))
         self.assertFalse(any('sudo' in command or 'useradd' in command for command in self.commands))
 
@@ -255,6 +267,9 @@ class InstallationInputs(unittest.TestCase):
         self.assertEqual((self.layout['state'] / 'work.sqlite').stat().st_mode & 0o777, 0o600)
         self.assertTrue(any('init' in command for command in self.commands))
         self.assertTrue(any(command[:3] == ['systemctl', '--user', 'enable'] for command in self.commands))
+        self.assertFalse((self.home / '.local/bin/agent-work').exists())
+        self.assertFalse((self.home / '.local/bin/agent-work-update').exists())
+        self.assertFalse((self.home / '.agents/skills/agent-work').exists())
 
     def test_schema3_fingerprint_includes_feedback_without_changing_core_hashes(self):
         path = self.root / 'schema3.sqlite'

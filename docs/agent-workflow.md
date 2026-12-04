@@ -18,4 +18,4 @@ For registered projects, add a short project instruction: “Before work, after 
 
 ## Service feedback
 
-Before reporting an issue, agents search service-wide feedback and inspect matching reports. Existing issues receive reproducible evidence or a session vote; distinct issues record the terms searched and explain differences from candidates. See the [feedback workflow](feedback.md) for commands, duplicate links and weekly triage. The shared skill carries these instructions to all supported providers. [Published-release client updates](client-updates.md) propagate both the CLI and that skill to enrolled machines.
+Before reporting an issue, agents search service-wide feedback and inspect matching reports. Existing issues receive reproducible evidence or a session vote; distinct issues record the terms searched and explain differences from candidates. See the [feedback workflow](feedback.md) for commands, duplicate links and weekly triage. The shared skill carries these instructions to all supported providers. [User-approved client updates](client-updates.md) propagate the CLI, updater and that skill only after the local user accepts the exact offered hash.

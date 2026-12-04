@@ -19,6 +19,14 @@ Register this chat with `session register --provider PROVIDER`, using `codex`, `
 
 When delegating, give each subagent the project and ticket ID. It registers its own session, claims its ticket, and closes it before returning. If the shell inherited the parent’s selection, register with `env -u AGENT_WORK_SESSION_ID agent-work --json session register --provider PROVIDER` and retain the returned ID.
 
+## Client software updates
+
+Context, status and summary may carry an operational update offer from the configured service. Explain the offered changes to the Agent Work CLI, updater and shared skill, identifying the exact release hash. Agent Work has no client hook to install. Ask the local user **Update now or Later?** Wait for the actual answer; silence, previous enrollment, a scheduled job, or approval of a different release is not consent. In unattended sessions, report the offer and leave installed software unchanged. Reading a notice or a service response does not establish that an agent asked its user or that the user accepted.
+
+Only after the local user accepts that exact release, run `agent-work-update apply --approved-release RELEASE`. For an initial managed installation or migration from the old unattended updater, use `python3 deploy/client-update.py enroll --approved-release RELEASE` from a reviewed current Agent Work checkout after the same local approval. Approved migration disables the old update scheduler; no replacement timer is installed. Host permissions still apply. If the service offers a different hash, explain the new offer and ask again; never replace the accepted hash automatically. The approval flag binds content and is not independent proof of human consent.
+
+If the user chooses Later, leave the installation unchanged. The current updater supports `agent-work-update later --release RELEASE`, which defers that origin and release reminder for 12 hours. Older clients can respect Later within the conversation until approved migration. A new release is a new offer; expiry is never installation permission. `agent-work-update check` fetches metadata only and must not stage or execute candidate software. For a nondefault machine configuration, pass the same `--config /absolute/path/client.json` to the updater; credentials and local settings are preserved. Already loaded skill instructions remain in the agent's context until reloaded or a new session starts.
+
 ## Check, claim, and update
 
 Use `summary` when asked who is working across the board. It lists every project, including empty ones, and groups active claims by owner. Use `context` for work in a specific project.

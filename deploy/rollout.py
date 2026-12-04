@@ -112,7 +112,9 @@ def request(address, route, token=None, session=None):
 
 def probe(prepared, feedback=False):
     address, token, session = (prepared[key] for key in ('backend', 'token', 'session'))
-    require(request(address, '/v1/health', token) == (200, {'status': 'ok', 'api_version': 1}),
+    code, body = request(address, '/v1/health', token)
+    require(code == 200 and isinstance(body, dict) and body.get('status') == 'ok'
+            and type(body.get('api_version')) is int and body['api_version'] == 1,
             'Authenticated loopback health check failed')
     require(request(address, '/v1/health')[0] == 401, 'Unauthenticated health request was not rejected')
     code, body = request(address, '/v1/sessions/me', token, session)

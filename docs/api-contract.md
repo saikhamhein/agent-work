@@ -5,7 +5,7 @@ Authoritative minimal contract, 2026-11-30. This replaces the former orchestrati
 ## Conventions and reliability
 
 - All routes have prefix `/v1`. JSON is UTF-8/snake_case; project/task IDs are server-generated UUIDs, and chat session IDs are non-secret client-selected identifiers; revisions are positive integers starting at 1; timestamps are UTC RFC3339 to seconds. Reject unknown mutation/config fields and invalid types. Required strings must be nonempty after trimming and contain no NUL.
-- Every route requires `Authorization: Bearer SECRET`, bound to one machine. Config stores SHA256 hashes only and permits one credential per machine. All routes except `GET /health` also require exactly one `X-Agent-Session` header (nonempty ASCII, at most 256 bytes), selecting a chat's ownership ID. Registered IDs must belong to the authenticated machine, checked before reads, writes or cached replay. Session registration creates new IDs on that machine; all other writes require a registered session. Chats sharing the machine credential use separate IDs; this is cooperative ownership within a trusted machine, not secret authentication between chats. Reads are shared across authenticated machines; no project privacy partition.
+- Every route requires `Authorization: Bearer SECRET`, bound to one machine. Config stores SHA256 hashes only and permits one credential per machine. All routes except `GET /health`, `GET /client-release`, and `GET /client-release/offer` also require exactly one `X-Agent-Session` header (nonempty ASCII, at most 256 bytes), selecting a chat's ownership ID. Registered IDs must belong to the authenticated machine, checked before reads, writes or cached replay. Session registration creates new IDs on that machine; all other writes require a registered session. Chats sharing the machine credential use separate IDs; this is cooperative ownership within a trusted machine, not secret authentication between chats. Reads are shared across authenticated machines; no project privacy partition.
 - Every POST requires nonempty `Idempotency-Key` (<=128 characters). Mutating an existing primary object requires integer `expected_revision`; creation of sessions/projects/tasks does not. Mapping writes use the project revision. Successful mutations increment the primary revision once and append an event atomically.
 - Use one SQLite immediate transaction for ownership/revision/path checks, state changes, event, and retry response. Failed actions leave all records unchanged. Server time determines freshness. Reads never mutate objects, timestamps, revisions, or events.
 - Persist successful status/body by authenticated actor plus key, bound to method, canonical path, and parsed JSON body (object order irrelevant). Exact retries return the original response before current revision/owner checks, without another event. Changed request with the same key fails. Failures are not cached. Old replayed responses are snapshots: read current context before editing.
@@ -63,7 +63,7 @@ IDs are globally increasing integers. `project_id`/`task_id` can be null for non
 | `GET /projects/{project}/status` | Same shape as context. |
 | `GET /projects/{project}/events?after=0&limit=100` | `{"items":[Event],"next_after":42}` ascending exclusive cursor; default limit 100, range 1..500. Optional task_id filter must belong to project. Cursor is last returned ID or input after when empty. |
 
-Context/status have exactly these top-level fields; sessions contains the current actor plus all task owners, deduplicated and sorted by ID:
+Context/status have these board fields plus additive `client_update` metadata described below; sessions contains the current actor plus all task owners, deduplicated and sorted by ID:
 ```json
 {"project":{"id":"P","name":"example","revision":1,"created_at":"2026-11-25T03:00:00Z"},"session":{"id":"S","provider":"codex","machine":"sai-rog","native_chat_id":null,"created_at":"2026-11-25T03:00:00Z"},"tasks":[],"sessions":[{"id":"S","provider":"codex","machine":"sai-rog","native_chat_id":null,"created_at":"2026-11-25T03:00:00Z"}],"latest_event_id":0}
 ```
@@ -158,3 +158,19 @@ Metadata updates require a nonempty reason and matching revision, then increment
 Duplicate targets must exist, differ from the source and not be duplicates. An issue with other issues pointing to it cannot itself become a duplicate. These checks occur within the mutation transaction and reject chain/cycle creation. Changing to a nonduplicate status clears `duplicate_of`. Existing descriptions/comments/votes/events survive. Comment/vote on a duplicate fails 409 `invalid_state` with `canonical_feedback_id` guidance; evidence is never silently moved and votes are never summed across linked reports.
 
 Feedback audit events have null `project_id`/`task_id`, a `data.feedback_id`, and kinds `feedback.created`, `feedback.commented`, `feedback.voted`, `feedback.updated`. They reuse the append-only event table and are available through the per-feedback cursor route. Successful state changes and retry records commit together. These endpoints add no coordinator privilege, execution runner or automatic implementation action.
+
+## Client software offers (protocol 2)
+
+`GET /v1/client-release/offer` requires the existing machine bearer credential, without a session or database mutation. It returns metadata only:
+
+```json
+{"protocol":2,"release":"64-lowercase-hex-content-hash","approval_required":true,"available":true,"deferred":false,"components":["client","updater","skill"]}
+```
+
+The same object is added as `client_update` to authenticated health, project context/status and server-wide summary responses. Existing session requirements for board reads remain in force. The updated CLI renders a locally defined prompt explaining the components and asking the local user Update now or Later; the server does not send executable instructions. Old text renderers can ignore additive fields and are not claimed to prompt users.
+
+`GET /v1/client-release` has the same bearer-only authentication and returns `{protocol:2,release,files}`. `files` contains exactly `agent_work.py`, `client-update.py`, and `SKILL.md`, each `{sha256,content}` with UTF-8 text. The package is compiled into the server, never read from request-selected paths or a mutable feedback record. The serialized response is limited to 2 MiB. The release identity is SHA-256 of the concatenation, in sorted filename order, of UTF-8 filename, NUL, lowercase file SHA-256, and newline. Changing any component changes the accepted identity. Both release routes reject nonempty query parameters and request bodies.
+
+`X-Agent-Work-Client-Release` matching the current hash sets `available:false`. `X-Agent-Work-Deferred-Release` matching the offered hash with integer `X-Agent-Work-Defer-Until` strictly in the future and at most 12 hours ahead sets `deferred:true` for an outdated client. Invalid, duplicate or expired reminder headers do not suppress notices. The client scopes stored deferral to its pinned origin. These headers grant no capabilities, create no board events and are not installation approval, prompt acknowledgements or adoption telemetry.
+
+The local user must explicitly accept the exact hash before enrollment or installation. An approval flag conveys that decision to the updater; it cannot independently prove a human supplied it. Host permission rules still apply. Check-only commands retrieve metadata without staging or executing candidate code.

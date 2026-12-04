@@ -813,7 +813,14 @@ async fn restart_preserves_progress_blockers_history_and_context_owner_metadata(
             .keys()
             .cloned()
             .collect::<Vec<_>>(),
-        vec!["latest_event_id", "project", "session", "sessions", "tasks"]
+        vec![
+            "client_update",
+            "latest_event_id",
+            "project",
+            "session",
+            "sessions",
+            "tasks"
+        ]
     );
     assert_eq!(context["tasks"], json!([t]));
     assert_eq!(

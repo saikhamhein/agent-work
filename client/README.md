@@ -239,6 +239,28 @@ Exit 0 means success; usage/API/transport failures exit 1. Under `--json`, error
 use `{"error":{"code":...,"message":...,"details":...}}` on stdout. Text errors
 use stderr. Service outages fail explicitly without a competing local queue.
 
+## Client software update offers
+
+Context, status and summary can include a consent-required release offer from
+the configured service. Text output explains that the release changes the CLI,
+updater and shared skill and asks the agent to present **Update now or Later?**
+to its local user. JSON output preserves the `client_update` object. Ordinary
+board commands do not fetch, stage or execute candidate software.
+
+After the local user accepts that exact release hash, use
+`agent-work-update apply --approved-release HASH`. Legacy unattended installations
+first need approved migration using `python3 deploy/client-update.py enroll
+--approved-release HASH` from a reviewed current checkout. Preserve a custom
+configuration by passing the same `--config PATH` to the updater. The flag binds
+the package; it does not prove that a human answered. Silence, a prior enrollment
+or a scheduled job is not approval, and changed offers require a new choice.
+
+Choosing Later leaves installed code unchanged. The current updater supports
+`agent-work-update later --release HASH` for a 12-hour reminder deferral, scoped
+to that server origin and release. Unattended agents only report an offer. An
+offered or rendered notice is not evidence that the user was asked, accepted,
+or installed it. See [the complete update workflow](../docs/client-updates.md).
+
 ## Verification
 
 ```sh

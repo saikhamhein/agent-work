@@ -99,7 +99,9 @@ class BoardCLI(unittest.TestCase):
                 'Authorization': 'Bearer ' + self.tokens['a']})
             try:
                 with opener.open(request, timeout=0.2) as response:
-                    self.assertEqual(json.load(response), {'status': 'ok', 'api_version': 1})
+                    health = json.load(response)
+                    self.assertEqual(health['status'], 'ok')
+                    self.assertEqual(health['api_version'], 1)
                     return
             except (OSError, urllib.error.URLError):
                 time.sleep(0.025)

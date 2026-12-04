@@ -312,7 +312,8 @@ async fn ownership_visibility_progress_release_and_completion() {
         &format!("/v1/projects/{}/context", f.project),
     )
     .await;
-    assert_eq!(context.as_object().unwrap().len(), 5);
+    assert_eq!(context.as_object().unwrap().len(), 6);
+    assert_eq!(context["client_update"]["approval_required"], true);
     assert_eq!(context["sessions"].as_array().unwrap().len(), 2);
     assert_eq!(context["sessions"][0]["id"], "alice");
     assert_eq!(context["sessions"][1]["id"], "bob");
@@ -1426,4 +1427,195 @@ async fn feedback_metadata_cas_does_not_conflict_with_concurrent_children() {
         "{left:?} {right:?}"
     );
     assert_eq!(get(&f.app, "alice", &base).await["revision"], 3);
+}
+
+async fn update_get(
+    app: &Router,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (u16, Value) {
+    let mut request = Request::builder().method("GET").uri(path);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::from(body.to_owned())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let bytes = to_bytes(response.into_body(), client_release::MAX_BYTES + 1)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn release_endpoints_require_machine_auth_without_a_chat_and_reject_inputs() {
+    let f = Fixture::new().await;
+    for path in ["/v1/client-release", "/v1/client-release/offer"] {
+        err(update_get(&f.app, path, &[], "").await, 401, "unauthorized");
+        err(
+            update_get(&f.app, path, &[("authorization", "Bearer incorrect")], "").await,
+            401,
+            "unauthorized",
+        );
+        let headers = [("authorization", "Bearer unregistered")];
+        let value = ok(update_get(&f.app, path, &headers, "").await, 200);
+        assert_eq!(value["protocol"], 2);
+        assert_eq!(
+            value["release"],
+            client_release::bundle().unwrap()["release"]
+        );
+        err(
+            update_get(&f.app, &format!("{path}?path=/etc/passwd"), &headers, "").await,
+            400,
+            "invalid_request",
+        );
+        err(
+            update_get(&f.app, path, &headers, "{}").await,
+            400,
+            "invalid_request",
+        );
+        err(
+            post(&f.app, "alice", path, json!({})).await,
+            404,
+            "not_found",
+        );
+    }
+    let headers = [("authorization", "Bearer alice")];
+    let package = ok(
+        update_get(&f.app, "/v1/client-release", &headers, "").await,
+        200,
+    );
+    let offer = ok(
+        update_get(&f.app, "/v1/client-release/offer", &headers, "").await,
+        200,
+    );
+    assert_eq!(package, *client_release::bundle().unwrap());
+    assert!(offer.get("files").is_none());
+    assert_eq!(offer.as_object().unwrap().len(), 6);
+    assert_eq!(offer["components"], json!(["client", "updater", "skill"]));
+    assert_eq!(offer["approval_required"], true);
+    assert!(serde_json::to_vec(&offer).unwrap().len() < 1024);
+}
+
+#[tokio::test]
+async fn update_notices_preserve_normal_reads_authentication_and_database_state() {
+    let f = Fixture::new().await;
+    let task = f.create(json!(["src"])).await;
+    let db = Connection::open(&f.path).unwrap();
+    let before: (i64, i64) = (
+        db.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+            .unwrap(),
+        db.query_row("SELECT COUNT(*) FROM idempotency", [], |r| r.get(0))
+            .unwrap(),
+    );
+    let release = client_release::bundle().unwrap()["release"]
+        .as_str()
+        .unwrap();
+    let health = ok(
+        update_get(
+            &f.app,
+            "/v1/health",
+            &[("authorization", "Bearer alice")],
+            "",
+        )
+        .await,
+        200,
+    );
+    assert_eq!(health["status"], "ok");
+    assert_eq!(health["api_version"], 1);
+    assert_eq!(health["client_update"]["available"], true);
+    assert!(health["client_update"].get("files").is_none());
+    for path in [
+        "/v1/summary".to_owned(),
+        format!("/v1/projects/{}/context", f.project),
+        format!("/v1/projects/{}/status", f.project),
+    ] {
+        err(
+            update_get(&f.app, &path, &[("authorization", "Bearer alice")], "").await,
+            400,
+            "invalid_request",
+        );
+        err(
+            update_get(
+                &f.app,
+                &path,
+                &[
+                    ("authorization", "Bearer alice"),
+                    ("x-agent-session", "bob"),
+                ],
+                "",
+            )
+            .await,
+            403,
+            "forbidden",
+        );
+        let mut current = ok(
+            update_get(
+                &f.app,
+                &path,
+                &[
+                    ("authorization", "Bearer alice"),
+                    ("x-agent-session", "alice"),
+                    ("x-agent-work-client-release", release),
+                ],
+                "",
+            )
+            .await,
+            200,
+        );
+        let mut outdated = get(&f.app, "alice", &path).await;
+        assert_eq!(current["client_update"]["available"], false);
+        assert_eq!(outdated["client_update"]["available"], true);
+        current.as_object_mut().unwrap().remove("client_update");
+        outdated.as_object_mut().unwrap().remove("client_update");
+        assert_eq!(current, outdated);
+    }
+    assert_eq!(f.task(&task).await, task);
+    let after: (i64, i64) = (
+        db.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+            .unwrap(),
+        db.query_row("SELECT COUNT(*) FROM idempotency", [], |r| r.get(0))
+            .unwrap(),
+    );
+    assert_eq!(
+        before, after,
+        "Reads must not record delivery or prompt acknowledgement"
+    );
+}
+
+#[tokio::test]
+async fn offer_reminder_headers_are_bound_to_the_current_release() {
+    let f = Fixture::new().await;
+    let release = client_release::bundle().unwrap()["release"]
+        .as_str()
+        .unwrap();
+    let until = (chrono::Utc::now().timestamp() + 3600).to_string();
+    let headers = [
+        ("authorization", "Bearer alice"),
+        ("x-agent-work-deferred-release", release),
+        ("x-agent-work-defer-until", until.as_str()),
+    ];
+    let deferred = ok(
+        update_get(&f.app, "/v1/client-release/offer", &headers, "").await,
+        200,
+    );
+    assert_eq!(deferred["available"], true);
+    assert_eq!(deferred["deferred"], true);
+    assert_eq!(deferred["approval_required"], true);
+    let package = ok(
+        update_get(&f.app, "/v1/client-release", &headers, "").await,
+        200,
+    );
+    assert_eq!(package, *client_release::bundle().unwrap());
+    let mut changed = headers;
+    changed[1].1 = "previous-release";
+    let value = ok(
+        update_get(&f.app, "/v1/client-release/offer", &changed, "").await,
+        200,
+    );
+    assert_eq!(value["deferred"], false);
 }

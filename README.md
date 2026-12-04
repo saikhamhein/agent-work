@@ -18,10 +18,13 @@ With Git, Python 3.9+ and access to the private repository, run on Linux or macO
 
 ```sh
 git clone https://github.com/saikhamhein/agent-work.git "$HOME/agent-work"
-python3 "$HOME/agent-work/deploy/install-client.py"
+python3 "$HOME/agent-work/deploy/client-update.py" check
+# Explain the exact release and ask the local user Update now or Later.
+# Only after they accept that hash:
+python3 "$HOME/agent-work/deploy/client-update.py" enroll --approved-release ACCEPTED_HASH
 ```
 
-No sudo or Rust build is needed. This tracked installer installs the CLI and one shared skill for Claude Code, Codex and DeepSeek Harness under your home directory. Configure one machine credential separately; new chats register their own non-secret ownership IDs. The laptop connects to the existing board on `sai-rog`; [deployment notes](docs/deployment.md) describe the client/server installers separately.
+No sudo or Rust build is needed. Configure the existing machine credential first. After exact-release local approval, the updater installs the CLI, updater and shared skill for Claude Code, Codex and DeepSeek Harness under your home directory; new chats register their own non-secret ownership IDs. The laptop connects to the existing board on `sai-rog`; [deployment notes](docs/deployment.md) describe the client/server installers separately.
 
 ## Local setup
 
@@ -78,7 +81,7 @@ Ownership remains until release/completion/takeover. After the ticket's `stale_a
 
 Agents [search existing service feedback](docs/feedback.md) before reporting, then add evidence or a support vote to an existing issue when appropriate. Feedback is shared across projects. A weekly external Codex review evaluates broad benefit and can implement one tested, independently reviewed improvement; the board remains passive.
 
-Clients can opt into [published-release updates](docs/client-updates.md), updating the CLI and shared skill together while preserving machine configuration. An approved client release and one-time enrollment are separate from deploying or migrating the server.
+Clients receive [consent-required update offers](docs/client-updates.md) from the service. Agents ask the local user Update now or Later for each exact release. Approved updates move the CLI, updater and shared skill together while preserving machine configuration. No background job installs updates, and server rollout does not approve client activation.
 
 ## Operations and checks
 
