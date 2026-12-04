@@ -1,6 +1,6 @@
 # Current handoff — 2026-12-04
 
-## v0.3.0 consent release prepared
+## v0.3.0 released; ROG migrated with local consent
 
 The latest user requirement supersedes daily automatic client installation. The central service embeds a complete CLI/updater/shared-skill package. Agents must ask the actual local user **Update now or Later** for its exact hash. Earlier enrollment and rollout approval do not authorize this client migration. See [client policy](client-updates.md) and [scope journal](../journal/2026-12-04-client-update-consent.md).
 
@@ -8,7 +8,20 @@ Reviewed client content hash: `c1741f6cdaaeecbc3ed7d8bbb7e76046bb76fb04835547573
 
 Validation passed 51 Rust tests, 46 CLI tests and 96 Python acceptance tests, formatting and strict Clippy. Four real-server synthetic consent workflows verified source/package identity, metadata-only checks, rejected approval, exact-package activation and Later behavior. They are not real-user prompting or remote-adoption evidence. The [fresh independent second review](client-consent-review-2026-12-04.md) found and verified fixes for a concurrent enrollment origin-pin race, macOS scheduler persistence and changed recovery-parent handling. No blockers remain in its reviewed source; actual macOS execution remains unverified. An already-unloaded macOS legacy job requires host inspection rather than guessing from errors.
 
-Publication and service rollout are pending execution. Both actual clients remain at v0.2.0 until their local users accept the new exact release. Their old text CLI may ignore additive offer metadata, so initial migration needs the reviewed bootstrap updater; a metadata response alone cannot prove a prompt was shown. No remote client adoption is claimed.
+[PR #4](https://github.com/saikhamhein/agent-work/pull/4) merged as `d87b032ccc3bcd21697c776652f8948296edcaa6`; the merge tree matches reviewed `8b9509874318c381f72a2468137c5dde6a439d5c`. [v0.3.0](https://github.com/saikhamhein/agent-work/releases/tag/v0.3.0) was published on December 4 at 4:14 PM Singapore time. All four uploaded release assets were downloaded and verified byte-for-byte. PR CI run `47295116542` and merged-main run `47295526809` both passed.
+
+The live sai-rog service now runs the released binary; schema stayed 3, legacy records and configuration were preserved, authenticated probes passed and missing-token requests returned 401. SQLite integrity and foreign-key checks passed. Private recovery backup: `/home/sai/.local/share/agent-work/rollout-20261204T081243Z-u1depyg7`. Never restore an old snapshot over newly accepted writes.
+
+The actual installed v0.2.0 updater fetched the published v0.3.0 asset and rejected its format before staging/smoke, leaving its selection unchanged. The local user then accepted the corrected exact hash shown above (a prior hash's acceptance was explicitly not reused). Approved ROG migration installed the matching CLI/updater/skill generation; the previous v0.2.0 bundle and bootstrap backup remain retained. Its old daily timer is **disabled and inactive**. Installed CLI context and updater check both report the current release. Client/server config bytes and modes and the server unit remain unchanged. Running server executable SHA-256 matches the release artifact.
+
+The office client was not migrated in this rollout; its own local user must accept the exact release before approved bootstrap. Old text CLI versions may ignore additive offer metadata, so no delivered prompt or remote adoption is claimed. Actual macOS execution remains unverified.
+
+| v0.3.0 artifact | SHA-256 |
+| --- | --- |
+| Linux x86_64 server | `46880ed0de85ac59104e0ba7582321eb095a7d58820175cbdbe386a345017a1e` |
+| Client archive | `b8b23ee759a5890afc40a0f5d318a7126f72678d2efe13f41be66aa880ddbeb5` |
+
+The earlier v0.2.0 deployment below is historical. Its statement about daily automatic installation has been superseded by this consent release.
 
 # Historical rollout handoff — 2026-12-03
 
