@@ -2,7 +2,7 @@
 
 ## Weekly feedback candidate: active context (not deployed)
 
-The scheduled review selected feedback `5ba0aeca-f202-4ace-aa86-05dbd68a6eed`: opt-in active context/status and project-scoped task candidates preserve full default history and ownership semantics. All 225 tests, formatting and strict Clippy passed. A local synthetic growth check held the active payload at 1,742 bytes while full history reached 3,099,226 bytes; this is not a production latency claim. See the [weekly journal](../journal/2026-12-07-weekly-feedback.md) for exact method, limits, task IDs and triage decisions. Independent review/draft PR preparation is underway. v0.3.1 remains deployed; installed clients are unchanged.
+The scheduled review selected feedback `5ba0aeca-f202-4ace-aa86-05dbd68a6eed`: opt-in active context/status and project-scoped task candidates preserve full default history and ownership semantics. All 225 tests, formatting and strict Clippy passed. A local synthetic growth check held the active payload at 1,742 bytes while full history reached 3,099,226 bytes; this is not a production latency claim. See the [weekly journal](../journal/2026-12-07-weekly-feedback.md) for exact method, limits, task IDs and triage decisions. [Draft PR #6](https://github.com/saikhamhein/agent-work/pull/6) contains reviewed implementation `e449c58b63ef8fc0376adeb76802bb5db5e62276`. The [fresh independent review](active-context-review-2026-12-07.md) found no blockers, with targeted compatibility, empty-view, index and preservation probes. Merge/release/deployment remain separately authorized. v0.3.1 remains deployed; installed clients are unchanged.
 
 # Released deployment — 2026-12-04
 
