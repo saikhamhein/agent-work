@@ -1657,3 +1657,92 @@ async fn server_mode_headers_never_exempt_client_release_consent() {
         }
     }
 }
+
+#[tokio::test]
+async fn active_context_preserves_holds_history_and_read_semantics() {
+    let f = Fixture::new().await;
+    let open = f.create(json!([])).await;
+    let work = f.create(json!(["src"])).await;
+    let work = ok(f.action("bob", &work, "claim", json!({})).await, 200);
+    f.stale(&work);
+    let done = f.create(json!([])).await;
+    let done = ok(f.action("carol", &done, "claim", json!({})).await, 200);
+    let done = ok(
+        f.action("carol", &done, "complete", json!({"summary":"done"}))
+            .await,
+        200,
+    );
+    let cancelled = f.create(json!([])).await;
+    ok(
+        f.action("alice", &cancelled, "cancel", json!({"reason":"unused"}))
+            .await,
+        200,
+    );
+    let before = f.stored(&work);
+    let events = f.events().await;
+    let route = format!("/v1/projects/{}/context", f.project);
+    let full = get(&f.app, "alice", &route).await;
+    assert!(full.get("view").is_none());
+    assert_eq!(full["tasks"].as_array().unwrap().len(), 4);
+    for suffix in ["context", "status"] {
+        let active = get(
+            &f.app,
+            "alice",
+            &format!("/v1/projects/{}/{suffix}?view=active", f.project),
+        )
+        .await;
+        assert_eq!(active["view"], "active");
+        let expected: Vec<_> = full["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["status"] == "open" || t["status"] == "working")
+            .cloned()
+            .collect();
+        assert_eq!(active["tasks"], json!(expected));
+        assert_eq!(active["latest_event_id"], full["latest_event_id"]);
+        assert_eq!(
+            active["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["alice", "bob"]
+        );
+        assert!(
+            active["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["id"] == work["id"] && t["stale"] == true)
+        );
+    }
+    assert_eq!(f.stored(&work), before);
+    assert_eq!(f.events().await, events);
+    assert_eq!(
+        get(&f.app, "alice", &(route.clone() + "?view=all")).await,
+        full
+    );
+    err(
+        request(
+            &f.app,
+            "alice",
+            "GET",
+            &(route + "?view=typo"),
+            json!({}),
+            None,
+        )
+        .await,
+        400,
+        "invalid_request",
+    );
+    // A stale holder omitted from terminal history remains authoritative.
+    err(
+        f.action("alice", &open, "claim", json!({"paths":["src/child"]}))
+            .await,
+        409,
+        "path_conflict",
+    );
+    assert_eq!(f.task(&done).await["status"], "done");
+}

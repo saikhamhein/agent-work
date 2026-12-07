@@ -68,3 +68,9 @@ and compare all old objects, events, and retry snapshots before/after migration.
 They also require schema-2 open/check refusal without changed bytes, absent DB
 refusal, unsupported-version refusal, and complete rollback on a late DDL collision.
 No live database, installed credential, or deployed service is used.
+
+## Active context growth checks
+
+`test_active_context.py` seeds only a temporary database with terminal and unrelated-project history. It verifies stable active output, full-history access, more than 100 active tasks without truncation, and unchanged atomic path/resource conflicts. The Rust regression also covers stale holders, selected sessions, read-only freshness/events and invalid view values. CLI tests cover older servers that ignore the option.
+
+For measurements, run `AGENT_WORK_SERVER=/absolute/optimized-server python3 tests/benchmark_active_context.py` against baseline and candidate binaries. It reports nine warm-read median HTTP times and actual response bytes with two active tasks and 0/2,500 terminal plus 0/2,500 unrelated tasks. These local synthetic numbers are not a production latency guarantee; no timing thresholds are asserted.
