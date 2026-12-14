@@ -123,6 +123,26 @@ class ClientTests(unittest.TestCase):
             self.assertEqual((code, data['error']['code']), (1, 'invalid_request'))
         self.assertEqual(self.calls, [])
 
+    def test_active_context_requires_server_confirmation_and_labels_selection(self):
+        for command in ('context', 'status'):
+            self.calls.clear()
+            self.handler = lambda m, p, b: (200, dict(CONTEXT, view='active')) if p.endswith('?view=active') else None
+            code, data, _ = self.invoke(command, '--project', 'project', '--active')
+            self.assertEqual((code, data['view']), (0, 'active'))
+            self.assertEqual(self.calls[-1][1], '/v1/projects/project/' + command + '?view=active')
+            code, text, _ = self.invoke(command, '--project', 'project', '--active', json_mode=False)
+            self.assertEqual(code, 0)
+            self.assertIn('terminal history omitted', text)
+            self.assertIn('Your stale claims', text)
+            self.handler = lambda m, p, b: (200, CONTEXT) if p.endswith('?view=active') else None  # Older server ignores view.
+            code, error, _ = self.invoke(command, '--project', 'project', '--active')
+            self.assertEqual((code, error['error']['code']), (1, 'upgrade_required'))
+        for selection in (('--task', 'task'), ('--status', 'done')):
+            self.calls.clear()
+            code, _, _ = self.invoke('status', '--active', *selection)
+            self.assertEqual(code, 1)
+            self.assertEqual(self.calls, [])
+
     def test_feedback_search_paging_filters_and_servicewide_scope(self):
         page = {'items': [FEEDBACK], 'next_after': 19}
         self.handler = lambda m, p, b: (200, page) if p.startswith('/v1/feedback?') else None

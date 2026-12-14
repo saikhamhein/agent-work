@@ -71,7 +71,15 @@ Tasks use the ordering above. `latest_event_id` is the greatest event ID for thi
 
 Mappings normalize absolute paths lexically (slash/backslash to slash, remove empty/dot components, reject parent traversal/NUL; preserve root). No symlink resolution by server. CLI resolves a local checkout root, then follows git-common-dir and Git's main worktree record to find the shared main checkout (or common directory for a bare main repository). project map registers that shared root, so one mapping covers linked worktrees including .claude/worktrees/<name>. Resolve first honors an existing exact worktree mapping, then tries the shared root only on not_found. With separate Git metadata, the shared key may be the common directory. After exact and shared misses, a configured core.worktree can identify a legacy main-checkout mapping. For legacy separate metadata with no back-reference, explicitly map the same project once to the shared key. Clones remain distinct; non-Git directories use their absolute directory. Missing mappings explain how to find the ID with project list and use project map --project ID or --project ID. No name/remote inference or silent remapping.
 
-### Server-wide summary
+#### Optional active context
+
+`GET /projects/{project}/context?view=active` and the equivalent `/status` select **every open or working task** in the project, including blocked and stale claims. They add `"view":"active"` to confirm support. Ordering remains creation time then ID; `sessions` contains the current actor and selected task owners. `latest_event_id` still covers all project events, including terminal history. Reads never refresh ownership.
+
+Omitting `view`, or using `view=all`, retains the full default response without a view marker. Other values return 400. Full task lists, individual task reads and events retain terminal history. The active response is bounded by active work, not by a fixed page size: there is no truncation that could hide a hold. SQLite uses the existing project index and filters states before loading bodies, but still examines same-project history; constant-time reads are not promised and no schema migration is introduced.
+
+The CLI supports `context --active` and `status --active`; the latter is mutually exclusive with `--task` and `--status`. Text output labels omitted terminal history. An older server may ignore the query: without the active marker, the new CLI returns `upgrade_required`, advising a server upgrade or full-history read. Existing clients and default commands remain compatible.
+
+## Server-wide summary
 
 `GET /v1/summary` reads all projects in a single database snapshot. `as_of` is the server's UTC timestamp used to evaluate freshness for every claim in the response.
 

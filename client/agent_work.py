@@ -380,6 +380,9 @@ def parser():
             selection = leaf.add_mutually_exclusive_group()
             selection.add_argument('--task', dest='task_id')
             selection.add_argument('--status', choices=('open', 'working', 'done', 'cancelled'), dest='status_filter')
+            selection.add_argument('--active', action='store_true', help='Show all open and working tasks; omit terminal history')
+        if name == 'context':
+            leaf.add_argument('--active', action='store_true', help='Show all open and working tasks; omit terminal history')
         if name == 'events':
             leaf.add_argument('--after', type=int, default=0)
             leaf.add_argument('--limit', type=int, default=100)
@@ -609,6 +612,11 @@ def execute(args):
             if args.task_id:
                 query['task_id'] = args.task_id
             path = base + '/events?' + urllib.parse.urlencode(query)
+        elif op in ('context', 'status') and args.active:
+            result = api.call('GET', base + '/' + op + '?view=active')
+            if result.get('view') != 'active':
+                raise WorkError('upgrade_required', 'This server does not confirm active context support. Upgrade the server or omit --active for full history.')
+            return result
         elif op == 'status' and args.status_filter:
             path = base + '/tasks?' + urllib.parse.urlencode({'status': args.status_filter})
             if args.json:
@@ -693,6 +701,8 @@ def render_body(value, status_filter=None):
     if 'project' in value and 'tasks' in value:
         sessions = {item['id']: item for item in value['sessions']}
         lines = [f"Project {value['project']['id']}: {value['project']['name']}"]
+        if value.get('view') == 'active':
+            lines.append('Active view: all open and working tasks; terminal history omitted.')
         stale_ids = [t['id'] for t in value['tasks'] if t['stale'] and t['owner_session_id'] == value['session']['id']]
         if stale_ids:
             lines.append('Your stale claims (checkpoint, release or finish): ' + ', '.join(stale_ids))
