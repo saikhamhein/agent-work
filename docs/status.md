@@ -1,6 +1,6 @@
-# Current handoff — 2026-12-14
+# Current handoff — 2026-12-21
 
-Weekly recheck: no new feedback or comments and no eligible additional implementation. PR #6 remains an open draft with unchanged implementation; the completed-ticket reopening proposal still awaits the previously identified policy decision. No repeated feedback comments or votes were added. See the [December 14 review](../journal/2026-12-14-weekly-feedback.md).
+December 21 recheck: the feedback API is available; all three reports, their comments, the empty next list page, context/reopen searches and linked implementation task were checked. No new evidence or eligible implementation. GitHub confirms PR #6 remains open/draft/unmerged at b4a2e3f with no discussion or review comments; its implementation task is done. The retry fix has no recurrence evidence, and reopening completed tickets still requires the previously identified policy decision. No repeated comments, votes or new patches were added. The installed client reports no update offer. Only this handoff changed; documentation links/whitespace were checked, with no code tests rerun or deployment. Review ticket: `54291cf2-9934-4d53-bfa9-77525867a17f`. The [December 14 review](../journal/2026-12-14-weekly-feedback.md) retains the unchanged triage details.
 
 ## Weekly feedback candidate: active context (not deployed)
 
