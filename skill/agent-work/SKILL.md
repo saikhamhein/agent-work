@@ -5,7 +5,7 @@ description: Check shared work ownership before starting or resuming work in a p
 
 # Agent Work
 
-Use the installed `agent-work` CLI to share ownership with other active agents. These instructions work with Claude Code, Codex, and DeepSeek Harness. The service does not start or wake agents; they see updates when they read the board.
+Use the installed `agent-work` CLI to share ownership with other active agents. These instructions work with Claude Code, Codex, DeepSeek Harness, and Antigravity. The service does not start or wake agents; they see updates when they read the board.
 
 ## Select this chat's identity
 
@@ -13,7 +13,7 @@ Authentication is configured once per machine in `~/.config/agent-work/client.js
 
 If this machine has no config, report that machine setup is required. Starting another chat does not require another credential or server restart. Keep tokens out of prompts, logs, Git, and shell arguments.
 
-Register this chat with `session register --provider PROVIDER`, using `codex`, `claude`, or `deepseek`. Add `--native-chat-id CHAT_ID` with the actual ID when known. Without a selected session, the CLI derives a stable UUID from machine/provider/chat ID, or generates a fresh UUID when no native ID is available. Retain the returned `id` and pass `--session-id ID` on subsequent commands. This is a non-secret ownership label, separate from authentication. Resume with the same ID; never use another chat's ownership ID. All sessions have equal permissions.
+Register this chat with `session register --provider PROVIDER`, using `codex`, `claude`, `deepseek`, or `antigravity`. Add `--native-chat-id CHAT_ID` with the actual ID when known (for example, Antigravity's conversation ID). Without a selected session, the CLI derives a stable UUID from machine/provider/chat ID, or generates a fresh UUID when no native ID is available. Retain the returned `id` and pass `--session-id ID` on subsequent commands. This is a non-secret ownership label, separate from authentication. Resume with the same ID; never use another chat's ownership ID. All sessions have equal permissions.
 
 `AGENT_WORK_SESSION_ID` is an optional selection for this chat's process. Do not put one chat's selection in a shared shell startup file. After context replacement, use the retained ID or register again with the same provider/native ID; a chat without a native ID must retain its generated ID.
 

@@ -773,6 +773,31 @@ class ClientTests(unittest.TestCase):
         code, result, _ = self.invoke('--session-id', 'other', 'session', 'register', '--provider', 'codex')
         self.assertEqual((code, result['error']['code']), (1, 'identity_mismatch'))
 
+    def test_antigravity_registration_derives_stable_session_and_renders_owner(self):
+        expected_id = str(uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            'agent-work:' + json.dumps(['machine', 'antigravity', 'conv-123'], ensure_ascii=False, separators=(',', ':')),
+        ))
+        agy_session = dict(SESSION, id=expected_id, provider='antigravity', native_chat_id='conv-123')
+        agy_context = dict(CONTEXT, session=agy_session, sessions=[agy_session],
+                           tasks=[dict(TASK, owner_session_id=expected_id)])
+
+        def handler(method, path, body):
+            if path in ('/v1/sessions', '/v1/sessions/me'):
+                return 201 if method == 'POST' else 200, agy_session
+            if path == '/v1/projects/project/context':
+                return 200, agy_context
+
+        self.handler = handler
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('AGENT_WORK_SESSION_ID', None)
+            code, result, _ = self.invoke('session', 'register', '--provider', 'antigravity', '--native-chat-id', 'conv-123')
+        self.assertEqual((code, result['id'], result['provider']), (0, expected_id, 'antigravity'))
+        self.assertEqual(self.calls[-1][2], {'provider': 'antigravity', 'machine': 'machine', 'native_chat_id': 'conv-123'})
+        code, text, err = self.invoke('--session-id', expected_id, 'context', '--project', 'project', json_mode=False)
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('(antigravity / machine / chat=conv-123)', text)
+
     def test_conflicts_preserve_details_without_automatic_retry_or_takeover(self):
         envelope = {'error': {'code': 'path_conflict', 'message': 'Held', 'details': {
             'task_id': 'other', 'owner_session_id': 'other-session', 'path': 'src', 'current_revision': 4}}}
