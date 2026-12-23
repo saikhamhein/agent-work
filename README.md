@@ -1,6 +1,6 @@
 # Agent Work
 
-A shared ownership board for independently active Codex, Claude, and DeepSeek sessions. An agent records what it is working on; other agents see the owner, paths, progress, blockers, and freshness on their next read.
+A shared ownership board for independently active Codex, Claude, DeepSeek, and Antigravity sessions. An agent records what it is working on; other agents see the owner, paths, progress, blockers, and freshness on their next read.
 
 ```text
 active agents → Python CLI → private Rust/Axum service → SQLite + events
@@ -24,7 +24,7 @@ python3 "$HOME/agent-work/deploy/client-update.py" check
 python3 "$HOME/agent-work/deploy/client-update.py" enroll --approved-release ACCEPTED_HASH
 ```
 
-No sudo or Rust build is needed. Configure the existing machine credential first. After exact-release local approval, the updater installs the CLI, updater and shared skill for Claude Code, Codex and DeepSeek Harness under your home directory; new chats register their own non-secret ownership IDs. The laptop connects to the existing board on `sai-rog`; [deployment notes](docs/deployment.md) describe the client/server installers separately.
+No sudo or Rust build is needed. Configure the existing machine credential first. After exact-release local approval, the updater installs the CLI, updater and shared skill for Claude Code, Codex, DeepSeek Harness, and Antigravity under your home directory; new chats register their own non-secret ownership IDs. The laptop connects to the existing board on `sai-rog`; [deployment notes](docs/deployment.md) describe the client/server installers separately.
 
 Server deployment never updates the co-located client or its default connection settings. Follow the [preservation check before changing a checkout](docs/deployment.md#preserve-clients-before-source-changes); deployment uses a dedicated server health configuration. Client offers and approval apply regardless of host location.
 
