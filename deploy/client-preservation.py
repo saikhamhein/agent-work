@@ -15,9 +15,11 @@ import tempfile
 MAX_BYTES = 16 * 1024 * 1024
 MAX_ENTRIES = 1024
 WRAPPER = "#!/usr/bin/env python3\nfrom agent_work import main\n\nif __name__ == '__main__':\n    raise SystemExit(main())\n"
-# Reviewed/published v0.2.0 and v0.3.0 standalone components. Unknown code is
-# not inferred safe from its imports; extend this list only with release evidence.
+# Reviewed release components and exact candidates covered by package/preservation tests.
+# Unknown code is not inferred safe from imports; additions require independent review.
 KNOWN_CODE = {
+    # Active-context candidate; independent review recorded with its artifact hashes.
+    'b0d5a5b75e9681db18919ba59c9c521529a53f952304d24441ed38947a2e72bb',
     '1806a6ba5c0c83b8c4cee298801e83ffe5c6b2df9ca0547e3d0fad35ab230aad',
     '457038d3656f66326ea80d14c254dc2b0ed695c9df7118aa71e77823d12faebb',
     '5618431e0863cffd815af7fd4ba7c2e837d7c6d0e0d02b63deab68648b8fa7c3',

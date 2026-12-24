@@ -243,11 +243,9 @@ fn scope_conflict(code: &'static str, field: &str, held: &Value, holder: &Value)
     }
 }
 pub(crate) fn check_paths(db: &Connection, task: &Value) -> Result<()> {
-    for other in all(db, "tasks")? {
-        if other["project_id"] != task["project_id"]
-            || other["id"] == task["id"]
-            || other["status"] != "working"
-        {
+    let project = task["project_id"].as_str().ok_or_else(Error::internal)?;
+    for other in task_candidates(db, project, Some("working"), false)? {
+        if other["id"] == task["id"] {
             continue;
         }
         for held in other["paths"].as_array().ok_or_else(Error::internal)? {
@@ -280,19 +278,38 @@ pub(crate) fn check_paths(db: &Connection, task: &Value) -> Result<()> {
 fn list(v: Vec<Value>) -> Value {
     json!({"items":v,"next_after":null})
 }
+// Filter using the existing project index before loading/deserializing task bodies.
+// Keep the historical ordering so conflict selection and full reads are stable.
+fn task_candidates(
+    db: &Connection,
+    project: &str,
+    status: Option<&str>,
+    active: bool,
+) -> Result<Vec<Value>> {
+    let ids = db
+        .prepare(
+            "SELECT id FROM tasks WHERE project_id=?1
+         AND (?2 IS NULL OR json_extract(body,'$.status')=?2)
+         AND (NOT ?3 OR json_extract(body,'$.status') IN ('open','working'))
+         ORDER BY json_extract(body,'$.created_at'),id",
+        )?
+        .query_map(params![project, status, active], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    ids.iter().map(|id| load(db, "tasks", id)).collect()
+}
 fn project_tasks(
     db: &Connection,
     project: &str,
     status: Option<&str>,
+    active: bool,
     at: i64,
 ) -> Result<Vec<Value>> {
     load(db, "projects", project)?;
     if status.is_some_and(|s| !matches!(s, "open" | "working" | "done" | "cancelled")) {
         return Err(Error::invalid("Invalid status filter"));
     }
-    all(db, "tasks")?
+    task_candidates(db, project, status, active)?
         .into_iter()
-        .filter(|t| t["project_id"] == project && status.is_none_or(|s| t["status"] == s))
         .map(|mut t| {
             prepare_task(&mut t, at)?;
             Ok(t)
@@ -442,10 +459,17 @@ fn read(
             let items=db.prepare("SELECT machine,checkout_path,created_by FROM mappings WHERE project_id=?1 ORDER BY machine,checkout_path")?.query_map([p],|r|Ok(json!({"project_id":p,"machine":r.get::<_,String>(0)?,"checkout_path":r.get::<_,String>(1)?,"created_by":r.get::<_,String>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(list(items))
         }
-        ["v1", "projects", p, "tasks"] => Ok(list(project_tasks(db, p, query("status"), at)?)),
+        ["v1", "projects", p, "tasks"] => {
+            Ok(list(project_tasks(db, p, query("status"), false, at)?))
+        }
         ["v1", "projects", p, "context" | "status"] => {
             let session = registered_session(db, actor)?;
-            let tasks = project_tasks(db, p, None, at)?;
+            let active = match query("view") {
+                None | Some("all") => false,
+                Some("active") => true,
+                _ => return Err(Error::invalid("Invalid context view; use all or active")),
+            };
+            let tasks = project_tasks(db, p, None, active, at)?;
             let mut ids = BTreeSet::from([actor.session_id.clone()]);
             ids.extend(
                 tasks
@@ -461,9 +485,11 @@ fn read(
                 [p],
                 |r| r.get::<_, i64>(0),
             )?;
-            Ok(
-                json!({"project":load(db,"projects",p)?,"session":session,"tasks":tasks,"sessions":sessions,"latest_event_id":latest}),
-            )
+            let mut result = json!({"project":load(db,"projects",p)?,"session":session,"tasks":tasks,"sessions":sessions,"latest_event_id":latest});
+            if active {
+                result["view"] = json!("active");
+            }
+            Ok(result)
         }
         ["v1", "projects", p, "events"] => {
             load(db, "projects", p)?;

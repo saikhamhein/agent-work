@@ -20,3 +20,7 @@ For registered projects, add a short project instruction: “Before work, after 
 ## Service feedback
 
 Before reporting an issue, agents search service-wide feedback and inspect matching reports. Existing issues receive reproducible evidence or a session vote; distinct issues record the terms searched and explain differences from candidates. See the [feedback workflow](feedback.md) for commands, duplicate links and weekly triage. The shared skill carries these instructions to all supported providers. [User-approved client updates](client-updates.md) propagate the CLI, updater and that skill only after the local user accepts the exact offered hash.
+
+## Optional active work view (pending release)
+
+With a server and client that support it, `agent-work context --active` or `agent-work status --active` shows all open and working tickets, including stale claims, while omitting done/cancelled history. The ordinary commands still show full history; use them or `task show ID` and `events` when investigating completed work. An old server produces explicit upgrade guidance. A future release and local exact-package acceptance are required before this candidate reaches installed clients.

@@ -1,4 +1,12 @@
-# Current handoff — 2026-12-04
+# Current handoff — 2026-12-21
+
+December 21 recheck: the feedback API is available; all three reports, their comments, the empty next list page, context/reopen searches and linked implementation task were checked. No new evidence or eligible implementation. GitHub confirms PR #6 remains open/draft/unmerged at b4a2e3f with no discussion or review comments; its implementation task is done. The retry fix has no recurrence evidence, and reopening completed tickets still requires the previously identified policy decision. No repeated comments, votes or new patches were added. The installed client reports no update offer. Only this handoff changed; documentation links/whitespace were checked, with no code tests rerun or deployment. Review ticket: `54291cf2-9934-4d53-bfa9-77525867a17f`. The [December 14 review](../journal/2026-12-14-weekly-feedback.md) retains the unchanged triage details.
+
+## Weekly feedback candidate: active context (not deployed)
+
+The scheduled review selected feedback `5ba0aeca-f202-4ace-aa86-05dbd68a6eed`: opt-in active context/status and project-scoped task candidates preserve full default history and ownership semantics. All 225 tests, formatting and strict Clippy passed. A local synthetic growth check held the active payload at 1,742 bytes while full history reached 3,099,226 bytes; this is not a production latency claim. See the [weekly journal](../journal/2026-12-07-weekly-feedback.md) for exact method, limits, task IDs and triage decisions. [Draft PR #6](https://github.com/saikhamhein/agent-work/pull/6) contains reviewed implementation `e449c58b63ef8fc0376adeb76802bb5db5e62276`. The [fresh independent review](active-context-review-2026-12-07.md) found no blockers, with targeted compatibility, empty-view, index and preservation probes. Merge/release/deployment remain separately authorized. v0.3.1 remains deployed; installed clients are unchanged.
+
+# Released deployment — 2026-12-04
 
 ## v0.3.1 server/client separation released
 
